@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.37;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Create2} from "@openzeppelin/contracts/utils/Create2.sol";
@@ -21,7 +21,12 @@ contract ShopFundingFactory {
         address indexed owner, address indexed funding, address agent, uint256 maxPerMove, uint256 weeklyCap
     );
 
+    error InvalidAddress();
+
     constructor(IERC20 usdc_, IGatewayDeposits gateway_) {
+        if (address(usdc_) == address(0) || address(gateway_) == address(0)) {
+            revert InvalidAddress();
+        }
         usdc = usdc_;
         gateway = gateway_;
     }

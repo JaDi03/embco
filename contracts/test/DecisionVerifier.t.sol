@@ -34,7 +34,7 @@ contract ShopList {
 
 /// @notice Reads manifest texts directly, to try shapes that could never be anchored.
 contract Reader is DecisionVerifier {
-    constructor() DecisionVerifier(JournalAnchor(address(0)), IShopFactory(address(0))) {}
+    constructor() DecisionVerifier(JournalAnchor(address(1)), IShopFactory(address(1))) {}
 
     function read(bytes memory t) external pure returns (Result memory) {
         return _read(t);

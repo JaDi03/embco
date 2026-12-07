@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.37;
 
 import {JournalAnchor} from "./JournalAnchor.sol";
 
@@ -56,7 +56,12 @@ contract DecisionVerifier {
     JournalAnchor public immutable journalAnchor;
     IShopFactory public immutable factory;
 
+    error InvalidAddress();
+
     constructor(JournalAnchor journalAnchor_, IShopFactory factory_) {
+        if (address(journalAnchor_) == address(0) || address(factory_) == address(0)) {
+            revert InvalidAddress();
+        }
         journalAnchor = journalAnchor_;
         factory = factory_;
     }
@@ -201,7 +206,7 @@ contract DecisionVerifier {
         return (true, i + word.length);
     }
 
-    /// @dev A plain value up to `end`: no backslash and no quote inside, so nothing is escaped.
+    /// @dev A plain value up to `end`: no backslash, quote or control byte below 0x20 inside, so nothing is escaped.
     function _until(bytes memory t, uint256 i, bytes memory end) private pure returns (bool, string memory, uint256) {
         for (uint256 j = i; j < t.length; j++) {
             if (t[j] == end[0]) {
@@ -213,7 +218,7 @@ contract DecisionVerifier {
                 }
                 return (true, string(value), next);
             }
-            if (t[j] == "\\" || t[j] == '"') return (false, "", i);
+            if (t[j] == "\\" || t[j] == '"' || uint8(t[j]) < 0x20) return (false, "", i);
         }
         return (false, "", i);
     }
@@ -295,7 +300,7 @@ contract DecisionVerifier {
 
     function _str(uint256 v) private pure returns (string memory) {
         if (v == 0) return "0";
-        uint256 digits;
+        uint256 digits = 0;
         for (uint256 t = v; t != 0; t /= 10) {
             digits++;
         }

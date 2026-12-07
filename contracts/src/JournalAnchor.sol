@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.37;
 
 /// @notice The part of a shop contract this registry reads: who the shop's agent is.
 interface IShopAgent {
