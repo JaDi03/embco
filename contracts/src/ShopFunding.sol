@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.37;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -46,6 +46,7 @@ contract ShopFunding is Ownable, Pausable, ReentrancyGuard {
     error InvalidAddress();
     error InvalidAmount();
     error OwnershipFixed();
+    error GatewayDidNotSpendAll();
 
     constructor(
         IERC20 usdc_,
@@ -78,6 +79,7 @@ contract ShopFunding is Ownable, Pausable, ReentrancyGuard {
         usdc.safeTransferFrom(owner_, address(this), amount);
         usdc.forceApprove(address(gateway), amount);
         gateway.depositFor(address(usdc), owner_, amount);
+        if (usdc.allowance(address(this), address(gateway)) != 0) revert GatewayDidNotSpendAll();
     }
 
     /// @notice Stop the agent. The owner or the agent itself can pull this brake.

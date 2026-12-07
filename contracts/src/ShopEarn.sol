@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.24;
+pragma solidity 0.8.37;
 
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
@@ -55,6 +55,7 @@ contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
     error InvalidAddress();
     error InvalidAmount();
     error ZeroShares();
+    error VaultDidNotSpendAll(address vault);
     error ZeroAssets();
     error OwnershipFixed();
 
@@ -82,6 +83,7 @@ contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
         usdc.forceApprove(vault, assets);
         shares = IERC4626(vault).deposit(assets, owner_);
         if (shares == 0) revert ZeroShares();
+        if (usdc.allowance(address(this), vault) != 0) revert VaultDidNotSpendAll(vault);
         emit Parked(vault, assets, shares, msg.sender);
     }
 
