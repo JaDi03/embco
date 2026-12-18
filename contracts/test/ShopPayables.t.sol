@@ -6,9 +6,44 @@ import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {ShopPayables} from "../src/ShopPayables.sol";
 import {ShopPayablesFactory} from "../src/ShopPayablesFactory.sol";
 import {MockUSDC, FalseUSDC} from "./MockUSDC.sol";
+
+/// @dev A token that, once armed, calls back into the shop from inside a payment, as the agent.
+contract ReenterUSDC {
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    ShopPayables public shop;
+    address public payee;
+
+    function mint(address to, uint256 amount) external {
+        balanceOf[to] += amount;
+    }
+
+    function approve(address spender, uint256 amount) external returns (bool) {
+        allowance[msg.sender][spender] = amount;
+        return true;
+    }
+
+    function arm(ShopPayables shop_, address payee_) external {
+        shop = shop_;
+        payee = payee_;
+    }
+
+    function transferFrom(address from, address to, uint256 amount) external returns (bool) {
+        allowance[from][msg.sender] -= amount;
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        if (address(shop) != address(0)) {
+            ShopPayables target = shop;
+            shop = ShopPayables(address(0));
+            target.pay(payee, 1, keccak256("inner"));
+        }
+        return true;
+    }
+}
 
 contract ShopPayablesTest is Test {
     uint256 constant USDC = 1e6;
@@ -354,7 +389,27 @@ contract ShopPayablesTest is Test {
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
         shop.transferOwnership(stranger);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
+        shop.renounceOwnership();
         assertEq(shop.owner(), owner);
+    }
+
+    function test_a_payment_cannot_be_reentered_from_the_token() public {
+        ReenterUSDC token = new ReenterUSDC();
+        ShopPayablesFactory reenterFactory = new ShopPayablesFactory(IERC20(address(token)));
+        vm.startPrank(owner);
+        ShopPayables target = reenterFactory.create(address(token), MAX_PER_PAYMENT, WEEKLY_CAP);
+        target.setPayee(supplier, true);
+        token.mint(owner, 1_000 * USDC);
+        token.approve(address(target), 1_000 * USDC);
+        vm.stopPrank();
+        token.arm(target, supplier);
+
+        vm.prank(owner);
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        target.pay(supplier, 10 * USDC, ref("outer"));
+        assertEq(token.balanceOf(supplier), 0);
     }
 
     function test_a_token_that_answers_false_fails_the_payment() public {

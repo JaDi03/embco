@@ -478,6 +478,13 @@ contract MockERC4626 is IERC4626 {
             vm.expectRevert(ShopEarn.OwnershipFixed.selector);
             earn.renounceOwnership();
             vm.stopPrank();
+            bytes memory denied = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger);
+            vm.startPrank(stranger);
+            vm.expectRevert(denied);
+            earn.transferOwnership(stranger);
+            vm.expectRevert(denied);
+            earn.renounceOwnership();
+            vm.stopPrank();
         }
 
         function test_a_zero_vault_or_amount_is_refused_with_its_own_error() public {

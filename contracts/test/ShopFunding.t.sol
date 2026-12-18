@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Ownable} from "@openzeppelin/contracts/access/Ownable.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {Pausable} from "@openzeppelin/contracts/utils/Pausable.sol";
+import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {IGatewayDeposits, ShopFunding} from "../src/ShopFunding.sol";
 import {ShopFundingFactory} from "../src/ShopFundingFactory.sol";
 import {MockUSDC} from "./MockUSDC.sol";
@@ -17,6 +18,24 @@ contract MockGateway is IGatewayDeposits {
     function depositFor(address token, address depositor, uint256 value) external {
         MockUSDC(token).transferFrom(msg.sender, address(this), value);
         credited[depositor] += value;
+    }
+}
+
+/// @dev A gateway that, once armed, calls back into the funding from inside a deposit, as the agent.
+contract ReenterGateway is IGatewayDeposits {
+    ShopFunding public funding;
+
+    function arm(ShopFunding funding_) external {
+        funding = funding_;
+    }
+
+    function depositFor(address token, address, uint256 value) external {
+        MockUSDC(token).transferFrom(msg.sender, address(this), value);
+        if (address(funding) != address(0)) {
+            ShopFunding target = funding;
+            funding = ShopFunding(address(0));
+            target.fund(1);
+        }
     }
 }
 
@@ -194,13 +213,34 @@ contract ShopFundingTest is Test {
         vm.prank(owner);
         vm.expectRevert(ShopFunding.OwnershipFixed.selector);
         funding.transferOwnership(stranger);
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
+        funding.transferOwnership(stranger);
     }
 
     function test_ownership_cannot_be_renounced() public {
         vm.prank(owner);
         vm.expectRevert(ShopFunding.OwnershipFixed.selector);
         funding.renounceOwnership();
+        vm.prank(stranger);
+        vm.expectRevert(abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, stranger));
+        funding.renounceOwnership();
         assertEq(funding.owner(), owner);
+    }
+
+    function test_a_move_cannot_be_reentered_from_the_gateway() public {
+        ReenterGateway reenter = new ReenterGateway();
+        ShopFundingFactory reenterFactory = new ShopFundingFactory(IERC20(address(usdc)), reenter);
+        vm.startPrank(owner);
+        ShopFunding target = reenterFactory.create(address(reenter), MAX_PER_MOVE, WEEKLY_CAP);
+        usdc.approve(address(target), 1_000 * USDC);
+        vm.stopPrank();
+        reenter.arm(target);
+
+        vm.prank(owner);
+        vm.expectRevert(ReentrancyGuard.ReentrancyGuardReentrantCall.selector);
+        target.fund(10 * USDC);
+        assertEq(usdc.balanceOf(address(reenter)), 0);
     }
 
     function test_only_the_owner_and_the_agent_pause_whatever_the_callers_address() public {
