@@ -19,12 +19,13 @@ from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 
 from services.circle import CircleClient, CircleError
+from services.network import TESTNET
 from services.payments import ArcRpc, ChainError, Payer
 from services.payments.chain import LOG_CHUNK_BLOCKS as LOG_CHUNK
 from services.payments.encoding import USDC_DECIMALS, usdc_units
 
-# ShopEarnFactory deployed on Arc Testnet (contracts/src/ShopEarnFactory.sol).
-EARN_FACTORY = "0xEDF589982F10CCC3c8489726FaB39124b1F683Aa"
+# ShopEarnFactory on Arc Testnet (contracts/src/ShopEarnFactory.sol): Earn runs on test money only.
+EARN_FACTORY = TESTNET.earn_factory
 ARC_USDC = "0x3600000000000000000000000000000000000000"
 
 # Minimum USDC kept liquid in the owner's wallet on Arc so the owner always has native USDC to pay
@@ -37,8 +38,20 @@ POLL_SECONDS = 2
 # ShopEarn's events: what entered and left a vault, and who did it.
 PARKED = "0x" + keccak(text="Parked(address,uint256,uint256,address)").hex()
 UNPARKED = "0x" + keccak(text="Unparked(address,uint256,uint256,address)").hex()
+# The worst price ShopEarn accepts against what the vault quotes just before the call: 0.5%.
+SLIPPAGE_BPS = 50
 MOVES_FROM = 66943142  # no ShopEarn is older than the first shop factory on Arc testnet
 MAX_CHUNKS = 20  # per read: a long gap is caught up over the next checks
+
+
+def _less(quoted: int) -> int:
+    """The least ShopEarn accepts: the vault's quote minus SLIPPAGE_BPS."""
+    return quoted * (10_000 - SLIPPAGE_BPS) // 10_000
+
+
+def _more(quoted: int) -> int:
+    """The most ShopEarn accepts: the vault's quote plus SLIPPAGE_BPS, rounded up."""
+    return -(-quoted * (10_000 + SLIPPAGE_BPS) // 10_000)
 
 
 @dataclass(frozen=True)
@@ -121,7 +134,7 @@ class ShopEarnState:
         if not self.earn or self.paused or not self.agent_is_set:
             return Decimal(0)
         pos = self.find_vault(key_or_address)
-        if pos is None or not pos.shares_approved or pos.shares == 0:
+        if pos is None or not pos.approved_in_earn or not pos.shares_approved or pos.shares == 0:
             return Decimal(0)
         return pos.balance_usdc
 
@@ -306,8 +319,9 @@ class OwnerEarn:
                              f"(maxDeposit is {pos.max_deposit_usdc} USDC)")
         vault = to_checksum_address(spec.address)
         units = usdc_units(amount)
-        call = (keccak(text="park(address,uint256)")[:4]
-                + encode(["address", "uint256"], [vault, units]))
+        min_shares = _less(self._quote(vault, "previewDeposit(uint256)", units))
+        call = (keccak(text="park(address,uint256,uint256)")[:4]
+                + encode(["address", "uint256", "uint256"], [vault, units, min_shares]))
         return self._execute("park", state.earn, spec, amount, call)
 
     def unpark(self, vault_name: str, amount: Decimal | None = None) -> dict[str, Any]:
@@ -321,15 +335,27 @@ class OwnerEarn:
         if pos is None or pos.shares == 0:
             raise ChainError(f"the owner has no USDC parked in {spec.name}")
         vault = to_checksum_address(spec.address)
-        if amount is None or amount >= pos.balance_usdc or amount >= pos.max_withdraw_usdc:
-            call = keccak(text="unparkAll(address)")[:4] + encode(["address"], [vault])
+        if amount is not None and pos.max_withdraw_usdc < amount < pos.balance_usdc:
+            can, has = (format(v.normalize(), "f")
+                        for v in (pos.max_withdraw_usdc, pos.balance_usdc))
+            raise ChainError(f"{spec.name} can pay out only {can} USDC right now (it has {has} "
+                             "USDC of the owner's); ask for that much or less")
+        if amount is None or amount >= pos.balance_usdc:
+            min_assets = _less(self._quote(vault, "previewRedeem(uint256)", pos.shares))
+            call = (keccak(text="unparkAll(address,uint256)")[:4]
+                    + encode(["address", "uint256"], [vault, min_assets]))
             reported_amount = pos.balance_usdc
         else:
             units = usdc_units(amount)
-            call = (keccak(text="unpark(address,uint256)")[:4]
-                    + encode(["address", "uint256"], [vault, units]))
+            max_shares = _more(self._quote(vault, "previewWithdraw(uint256)", units))
+            call = (keccak(text="unpark(address,uint256,uint256)")[:4]
+                    + encode(["address", "uint256", "uint256"], [vault, units, max_shares]))
             reported_amount = amount
         return self._execute("unpark", state.earn, spec, reported_amount, call)
+
+    def _quote(self, vault: str, sig: str, value: int) -> int:
+        (quoted,) = decode(["uint256"], self._view(vault, sig, ["uint256"], [value]))
+        return quoted
 
     def _execute(self, kind: str, earn: str, spec: VaultSpec, amount: Decimal,
                  call: bytes) -> dict[str, Any]:

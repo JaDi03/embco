@@ -20,6 +20,11 @@ contract PayablesHandler is Test {
     address[] public payees;
 
     mapping(bytes32 invoiceRef => uint256 count) public timesPaid;
+    mapping(bytes32 invoiceRef => uint256 count) public timesPaidByAgent;
+    mapping(bytes32 invoiceRef => uint256 count) public timesPaidByOwner;
+    mapping(bytes32 invoiceRef => bytes32 payment) public lastPayment;
+    bool public samePaymentRepeated;
+    bool public agentPaidAfterSomeone;
     mapping(uint256 week => uint256 amount) public agentPaidInWeek;
     uint256 public totalPaid;
     uint256 public agentPayments;
@@ -62,7 +67,9 @@ contract PayablesHandler is Test {
             if (amount > remaining) agentOverWeeklyCap = true;
             agentPaidInWeek[week] += amount;
             agentPayments++;
-            _paid(invoiceRef, amount);
+            if (timesPaid[invoiceRef] != 0) agentPaidAfterSomeone = true;
+            timesPaidByAgent[invoiceRef]++;
+            _paid(invoiceRef, payee, amount);
         } catch {}
     }
 
@@ -72,7 +79,8 @@ contract PayablesHandler is Test {
         bytes32 invoiceRef = _ref(refSeed);
         vm.prank(owner);
         try shop.pay(payee, amount, invoiceRef) {
-            _paid(invoiceRef, amount);
+            timesPaidByOwner[invoiceRef]++;
+            _paid(invoiceRef, payee, amount);
         } catch {}
     }
 
@@ -139,7 +147,10 @@ contract PayablesHandler is Test {
         vm.warp(block.timestamp + bound(seconds_, 1, 10 days));
     }
 
-    function _paid(bytes32 invoiceRef, uint256 amount) private {
+    function _paid(bytes32 invoiceRef, address payee, uint256 amount) private {
+        bytes32 payment = keccak256(abi.encode(payee, amount));
+        if (lastPayment[invoiceRef] == payment) samePaymentRepeated = true;
+        lastPayment[invoiceRef] = payment;
         timesPaid[invoiceRef]++;
         totalPaid += amount;
     }
@@ -208,9 +219,12 @@ contract ShopPayablesInvariantTest is Test {
         for (uint256 seed = 0; seed < 20; seed++) {
             bytes32 invoiceRef = handler.refFor(seed);
             uint256 times = handler.timesPaid(invoiceRef);
-            assertLe(times, 1);
-            assertEq(shop.paid(invoiceRef), times == 1);
+            assertLe(handler.timesPaidByAgent(invoiceRef), 1, "the agent pays an invoice at most once");
+            assertLe(handler.timesPaidByOwner(invoiceRef), 1, "the owner pays an invoice at most once");
+            assertEq(shop.paid(invoiceRef), times > 0);
         }
+        assertFalse(handler.samePaymentRepeated(), "the same supplier and amount is never paid twice");
+        assertFalse(handler.agentPaidAfterSomeone(), "the agent never pays an invoice already paid");
     }
 
     function invariant_moneyOnlyGoesFromOwnerToPayees() public view {

@@ -81,10 +81,17 @@ contract MockERC4626 is IERC4626 {
         emit Transfer(address(0), receiver, shares);
     }
 
+    /// @dev Extra USDC a withdraw sends on top of what was asked, like a vault paying out a reward.
+    uint256 public withdrawBonus;
+
+    function setWithdrawBonus(uint256 bonus) external {
+        withdrawBonus = bonus;
+    }
+
     function withdraw(uint256 assets, address receiver, address owner_) external override returns (uint256 shares) {
         shares = previewWithdraw(assets);
         _burnFrom(owner_, shares);
-        _sendAssets(receiver, assets);
+        _sendAssets(receiver, assets + withdrawBonus);
     }
 
     function redeem(uint256 shares, address receiver, address owner_) external override returns (uint256 assets) {
@@ -150,12 +157,12 @@ contract MockERC4626 is IERC4626 {
 
         function agentParks(address vault, uint256 assets) internal returns (uint256) {
             vm.prank(agent);
-            return earn.park(vault, assets);
+            return earn.park(vault, assets, 0);
         }
 
         function agentUnparks(address vault, uint256 assets) internal returns (uint256) {
             vm.prank(agent);
-            return earn.unpark(vault, assets);
+            return earn.unpark(vault, assets, type(uint256).max);
         }
 
         // Factory & deterministic prediction
@@ -224,7 +231,7 @@ contract MockERC4626 is IERC4626 {
             assertGt(expectedAssets, 200 * USDC);
 
             vm.prank(agent);
-            uint256 redeemed = earn.unparkAll(address(vault18));
+            uint256 redeemed = earn.unparkAll(address(vault18), 0);
 
             assertEq(redeemed, expectedAssets);
             assertEq(vault18.balanceOf(owner), 0);
@@ -235,7 +242,7 @@ contract MockERC4626 is IERC4626 {
         function test_unpark_does_not_consume_weekly_cap_or_fail_over_maxPerPark() public {
             // Owner parks 900 USDC directly (above agent's maxPerPark and nearly the weeklyCap)
             vm.prank(owner);
-            earn.park(address(vault6), 900 * USDC);
+            earn.park(address(vault6), 900 * USDC, 0);
             assertEq(earn.remainingThisWeek(), WEEKLY_CAP);
 
             // Agent can still unpark 600 USDC (above maxPerPark = 300 USDC) back to the owner's wallet
@@ -244,20 +251,110 @@ contract MockERC4626 is IERC4626 {
             assertEq(earn.remainingThisWeek(), WEEKLY_CAP);
         }
 
-        function test_agent_can_still_unpark_from_a_vault_after_owner_unlist_it_for_new_parks() public {
+        function test_only_the_owner_unparks_from_a_vault_the_owner_unlisted() public {
             agentParks(address(vault6), 200 * USDC);
 
             vm.prank(owner);
             earn.setVault(address(vault6), false);
 
-            // New parks are refused
+            // The agent can neither park into it nor withdraw from it
             vm.prank(agent);
             vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(vault6)));
-            earn.park(address(vault6), 50 * USDC);
+            earn.park(address(vault6), 50 * USDC, 0);
+            vm.prank(agent);
+            vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(vault6)));
+            earn.unpark(address(vault6), 200 * USDC, type(uint256).max);
+            vm.prank(agent);
+            vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(vault6)));
+            earn.unparkAll(address(vault6), 0);
 
-            // Bringing the owner's money back to the owner's wallet still succeeds
-            agentUnparks(address(vault6), 200 * USDC);
+            // The owner still brings the money back to the owner's wallet
+            vm.prank(owner);
+            earn.unparkAll(address(vault6), 200 * USDC);
             assertEq(usdc.balanceOf(owner), 10_000 * USDC);
+        }
+
+        function test_the_agent_cannot_make_shop_earn_call_a_contract_the_owner_never_approved() public {
+            MockERC4626 lookalike = new MockERC4626(address(usdc), 6);
+            vm.prank(agent);
+            vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(lookalike)));
+            earn.unpark(address(lookalike), 1 * USDC, type(uint256).max);
+            vm.prank(agent);
+            vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(lookalike)));
+            earn.unparkAll(address(lookalike), 0);
+        }
+
+        // Only the owner changes the settings
+
+        function test_neither_a_stranger_nor_the_agent_can_change_vaults_limits_or_agent() public {
+            address[2] memory callers = [stranger, agent];
+            for (uint256 i = 0; i < callers.length; i++) {
+                bytes memory denied = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, callers[i]);
+                vm.startPrank(callers[i]);
+                vm.expectRevert(denied);
+                earn.setVault(address(vault6), false);
+                vm.expectRevert(denied);
+                earn.setLimits(1, 1);
+                vm.expectRevert(denied);
+                earn.setAgent(callers[i]);
+                vm.stopPrank();
+            }
+            assertTrue(earn.approvedVault(address(vault6)));
+            assertEq(earn.maxPerPark(), MAX_PER_PARK);
+            assertEq(earn.agent(), agent);
+        }
+
+        function test_limits_are_refused_when_either_side_is_wrong() public {
+            vm.startPrank(owner);
+            vm.expectRevert(ShopEarn.InvalidLimits.selector);
+            earn.setLimits(0, WEEKLY_CAP);
+            vm.expectRevert(ShopEarn.InvalidLimits.selector);
+            earn.setLimits(WEEKLY_CAP + 1, WEEKLY_CAP);
+            vm.stopPrank();
+        }
+
+        function test_settings_changes_are_announced() public {
+            address next = makeAddr("next-agent");
+            vm.startPrank(owner);
+            vm.expectEmit(address(earn));
+            emit ShopEarn.VaultSet(address(vault6), false);
+            earn.setVault(address(vault6), false);
+            vm.expectEmit(address(earn));
+            emit ShopEarn.LimitsChanged(100 * USDC, 200 * USDC);
+            earn.setLimits(100 * USDC, 200 * USDC);
+            vm.expectEmit(address(earn));
+            emit ShopEarn.AgentChanged(next);
+            earn.setAgent(next);
+            vm.stopPrank();
+        }
+
+        function test_unparking_announces_the_usdc_the_owner_received() public {
+            agentParks(address(vault6), 200 * USDC);
+            vm.expectEmit(address(earn));
+            emit ShopEarn.Unparked(address(vault6), 50 * USDC, 50 * USDC, agent);
+            agentUnparks(address(vault6), 50 * USDC);
+            vm.expectEmit(address(earn));
+            emit ShopEarn.Unparked(address(vault6), 150 * USDC, 150 * USDC, agent);
+            vm.prank(agent);
+            earn.unparkAll(address(vault6), 150 * USDC);
+        }
+
+        function test_unparking_announces_what_arrived_not_what_was_asked() public {
+            agentParks(address(vault6), 200 * USDC);
+            usdc.mint(address(vault6), 5 * USDC);
+            vault6.setWithdrawBonus(2 * USDC);
+            uint256 shares = vault6.previewWithdraw(50 * USDC);
+            vm.expectEmit(address(earn));
+            emit ShopEarn.Unparked(address(vault6), 52 * USDC, shares, agent);
+            agentUnparks(address(vault6), 50 * USDC);
+        }
+
+        function test_the_factory_announces_each_new_earn() public {
+            address next = factory.predict(stranger, agent, MAX_PER_PARK, WEEKLY_CAP);
+            vm.expectEmit(address(factory));
+            emit ShopEarnFactory.EarnCreated(stranger, next, agent, MAX_PER_PARK, WEEKLY_CAP);
+            vm.prank(stranger);
+            factory.create(agent, MAX_PER_PARK, WEEKLY_CAP);
         }
 
         // Limits & guardrails
@@ -266,7 +363,7 @@ contract MockERC4626 is IERC4626 {
             MockERC4626 unapproved = new MockERC4626(address(usdc), 6);
             vm.prank(agent);
             vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(unapproved)));
-            earn.park(address(unapproved), 50 * USDC);
+            earn.park(address(unapproved), 50 * USDC, 0);
         }
 
         function test_cannot_approve_a_vault_whose_asset_is_not_usdc() public {
@@ -282,7 +379,7 @@ contract MockERC4626 is IERC4626 {
         function test_the_agent_is_held_to_maxPerPark_and_weeklyCap() public {
             vm.prank(agent);
             vm.expectRevert(abi.encodeWithSelector(ShopEarn.OverParkLimit.selector, 301 * USDC, MAX_PER_PARK));
-            earn.park(address(vault6), 301 * USDC);
+            earn.park(address(vault6), 301 * USDC, 0);
 
             agentParks(address(vault6), 300 * USDC);
             agentParks(address(vault6), 300 * USDC);
@@ -291,7 +388,7 @@ contract MockERC4626 is IERC4626 {
 
             vm.prank(agent);
             vm.expectRevert(abi.encodeWithSelector(ShopEarn.OverWeeklyCap.selector, 150 * USDC, 100 * USDC));
-            earn.park(address(vault6), 150 * USDC);
+            earn.park(address(vault6), 150 * USDC, 0);
 
             vm.warp(block.timestamp + 1 weeks);
             assertEq(earn.remainingThisWeek(), WEEKLY_CAP);
@@ -305,13 +402,13 @@ contract MockERC4626 is IERC4626 {
             vault6.approve(address(earn), 0);
             vm.prank(agent);
             vm.expectRevert(bytes("shares allowance"));
-            earn.unpark(address(vault6), 50 * USDC);
+            earn.unpark(address(vault6), 50 * USDC, type(uint256).max);
 
             vm.prank(owner);
             usdc.approve(address(earn), 0);
             vm.prank(agent);
             vm.expectRevert(bytes("allowance"));
-            earn.park(address(vault6), 50 * USDC);
+            earn.park(address(vault6), 50 * USDC, 0);
         }
 
         function test_a_pause_stops_both_park_and_unpark_by_agent_until_owner_unpauses() public {
@@ -323,19 +420,19 @@ contract MockERC4626 is IERC4626 {
 
             vm.prank(agent);
             vm.expectRevert(Pausable.EnforcedPause.selector);
-            earn.park(address(vault6), 50 * USDC);
+            earn.park(address(vault6), 50 * USDC, 0);
 
             vm.prank(agent);
             vm.expectRevert(Pausable.EnforcedPause.selector);
-            earn.unpark(address(vault6), 50 * USDC);
+            earn.unpark(address(vault6), 50 * USDC, type(uint256).max);
 
             vm.prank(agent);
             vm.expectRevert(Pausable.EnforcedPause.selector);
-            earn.unparkAll(address(vault6));
+            earn.unparkAll(address(vault6), 0);
 
             // The owner can still unpark their own funds while paused
             vm.prank(owner);
-            earn.unparkAll(address(vault6));
+            earn.unparkAll(address(vault6), 0);
             assertEq(usdc.balanceOf(owner), 10_000 * USDC);
 
             vm.prank(agent);
@@ -350,11 +447,11 @@ contract MockERC4626 is IERC4626 {
         function test_stranger_cannot_park_unpark_or_pause() public {
             vm.startPrank(stranger);
             vm.expectRevert(ShopEarn.NotAuthorized.selector);
-            earn.park(address(vault6), 10 * USDC);
+            earn.park(address(vault6), 10 * USDC, 0);
             vm.expectRevert(ShopEarn.NotAuthorized.selector);
-            earn.unpark(address(vault6), 10 * USDC);
+            earn.unpark(address(vault6), 10 * USDC, type(uint256).max);
             vm.expectRevert(ShopEarn.NotAuthorized.selector);
-            earn.unparkAll(address(vault6));
+            earn.unparkAll(address(vault6), 0);
             vm.expectRevert(ShopEarn.NotAuthorized.selector);
             earn.pause();
             vm.stopPrank();
@@ -375,7 +472,7 @@ contract MockERC4626 is IERC4626 {
             agentParks(address(vault18), a);
             vm.prank(agent);
             if (a + b > WEEKLY_CAP) vm.expectRevert();
-            earn.park(address(vault18), b);
+            earn.park(address(vault18), b, 0);
             assertLe(vault18.convertToAssets(vault18.balanceOf(owner)), WEEKLY_CAP);
         }
     }

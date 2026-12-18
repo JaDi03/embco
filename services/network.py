@@ -29,6 +29,7 @@ class Network:
     factory: str
     journal_anchor: str
     decision_verifier: str
+    earn_factory: str  # ShopEarnFactory; empty where Earn is not offered
     first_block: int  # the factory's deployment: no shop is older
     log_blocks: int  # the most blocks its node returns events for in one call
     test_money: bool  # test USDC: ERP drafts, Unified Balance funding and Earn
@@ -48,9 +49,10 @@ TESTNET = Network(
     rpc_env="ARC_TESTNET_RPC_URL",
     circle_key_env="CIRCLE_API_KEY",
     circle_secret_env="CIRCLE_ENTITY_SECRET",  # noqa: S106 (a variable name, not a credential)
-    factory=to_checksum_address("0x5D455dF984C85abe160E4585E0c1139ded5d2c3b"),
-    journal_anchor=to_checksum_address("0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582"),
-    decision_verifier=to_checksum_address("0x2e23aFE44fe10378F9957030bf3B0d31998dddde"),
+    factory=to_checksum_address("0x408437370fb854A9A8efA8c52da4279f4e020f44"),
+    journal_anchor=to_checksum_address("0xCB74D820295AD75307064Ea201cCCc6097F7E4f6"),
+    decision_verifier=to_checksum_address("0x07d3a022DD564c82f8F2D46C089D680Db009f212"),
+    earn_factory=to_checksum_address("0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F"),
     first_block=66943142,
     log_blocks=99_999,  # the Canteen node
     test_money=True,
@@ -68,6 +70,7 @@ MAINNET = Network(
     factory=to_checksum_address("0x1304d82964c44E2a8cca4D5bc27E30C83A123a50"),
     journal_anchor=to_checksum_address("0x4d8efEc867e9F46c05E8359e81dEC6C7D13c95A8"),
     decision_verifier=to_checksum_address("0x69e31Af302Ee222204AA78099D39a2956F5C95d6"),
+    earn_factory="",  # Earn runs on test money only
     first_block=29369377,
     log_blocks=10_000,  # rpc.mainnet.arc.io: 10,001 is "requested range too large"
     test_money=False,

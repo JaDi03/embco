@@ -69,11 +69,14 @@ contract DecisionVerifierTest is Test {
     function _anchorFixture(address shop_, address agent_) internal {
         for (uint256 i = 0; i < 2; i++) {
             string memory at = string.concat(".anchors[", vm.toString(i), "]");
+            bytes32[] memory consistency =
+                i == 0 ? new bytes32[](0) : vm.parseJsonBytes32Array(json, string.concat(at, ".consistency"));
             vm.prank(agent_);
             registry.anchor(
                 shop_,
                 vm.parseJsonBytes32(json, string.concat(at, ".root")),
-                uint64(vm.parseJsonUint(json, string.concat(at, ".size")))
+                uint64(vm.parseJsonUint(json, string.concat(at, ".size"))),
+                consistency
             );
         }
     }

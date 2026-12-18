@@ -3,8 +3,8 @@ the JournalAnchor registry (contracts/src/JournalAnchor.sol), and checked agains
 journal by anyone.
 
 Reading needs only the Arc node. Writing goes through the agent's Circle wallet: simulated first
-on the node as the agent, then sent with an idempotency key made from the shop, the size and the
-root, so a retry never anchors twice.
+on the node as the agent, then sent with an idempotency key made from the shop, the anchor's place
+in the list, the size and the root, so a retry never anchors twice.
 """
 
 import time
@@ -17,6 +17,7 @@ from typing import Any
 from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 
+from agent.memory.merkle import consistency_proof
 from agent.memory.merkle import root as merkle_root
 from services.circle import CircleError
 from services.network import TESTNET
@@ -28,6 +29,8 @@ JOURNAL_ANCHOR = TESTNET.journal_anchor
 FOLLOW_SECONDS = 60
 POLL_SECONDS = 2
 _ANCHOR = "(bytes32,uint64,uint64)"
+# JournalAnchor.MAX_GROWTH: the most entries one anchor can add over the previous one.
+MAX_GROWTH = 10_000
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,14 @@ class Anchor:
 def journal_root(entry_hashes: Sequence[str]) -> bytes:
     """The Merkle root of the journal: one leaf per entry, its chain hash."""
     return merkle_root([bytes.fromhex(h) for h in entry_hashes])
+
+
+def journal_consistency(entry_hashes: Sequence[str], old_size: int) -> list[bytes]:
+    """The proof JournalAnchor checks that these entries start with the first `old_size` ones
+    this agent anchored before; empty when the anchor starts a chain."""
+    if old_size == 0:
+        return []
+    return consistency_proof([bytes.fromhex(h) for h in entry_hashes], old_size)
 
 
 def mismatches(entry_hashes: Sequence[str], anchors: Sequence[Anchor]) -> list[str]:
@@ -78,19 +89,37 @@ class JournalAnchors:
         (raw,) = decode([_ANCHOR], self._view("latest(address)", ["address"], [self.shop]))
         return _anchor(raw)
 
+    def chain_tip(self) -> Anchor:
+        """The last anchor if this agent wrote it, else an empty one: a new agent starts its own
+        chain on Arc, so its first anchor needs no proof against the previous agent's."""
+        n = self.count()
+        if n == 0 or self._payer is None:
+            return Anchor(root="", size=0, anchored_at=None)
+        (by,) = decode(["address"], self._view("anchoredBy(address,uint256)",
+                                               ["address", "uint256"], [self.shop, n - 1]))
+        if to_checksum_address(by) != to_checksum_address(self._payer.agent_address()):
+            return Anchor(root="", size=0, anchored_at=None)
+        return self.latest()
+
     def all(self) -> list[Anchor]:
         return [_anchor(decode([_ANCHOR], self._view("anchorAt(address,uint256)",
                                                      ["address", "uint256"], [self.shop, i]))[0])
                 for i in range(self.count())]
 
-    def write(self, root: bytes, size: int) -> dict[str, Any]:
-        """Anchor `root` for the first `size` entries, from the agent's wallet."""
+    def write(self, root: bytes, size: int,
+              consistency: Sequence[bytes] = ()) -> dict[str, Any]:
+        """Anchor `root` for the first `size` entries, from the agent's wallet, with the proof
+        that they start with the entries of the last anchor."""
         if self._payer is None:
             raise ChainError("anchoring needs the agent's wallet")
-        call = (keccak(text="anchor(address,bytes32,uint64)")[:4]
-                + encode(["address", "bytes32", "uint64"], [self.shop, root, size]))
+        call = (keccak(text="anchor(address,bytes32,uint64,bytes32[])")[:4]
+                + encode(["address", "bytes32", "uint64", "bytes32[]"],
+                         [self.shop, root, size, list(consistency)]))
         self.chain.call(self.address, call, sender=self._payer.agent_address())  # reverts say why
-        key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"embco-anchor:{self.shop}:{size}:{root.hex()}"))
+        # the anchor's place in the list: a retry keeps its key, a later anchor never reuses it
+        index = self.count()
+        key = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                             f"embco-anchor:{self.shop}:{index}:{size}:{root.hex()}"))
         sent = self._payer.circle.execute_contract(self._payer.wallet_id, self.address, call,
                                                    idempotency_key=key)
         waited = 0

@@ -56,6 +56,48 @@ contract ShopFundingTest is Test {
         assertEq(factory.fundingsOf(owner)[0], address(funding));
     }
 
+    function test_neither_a_stranger_nor_the_agent_can_change_limits_or_agent() public {
+        address[2] memory callers = [stranger, agent];
+        for (uint256 i = 0; i < callers.length; i++) {
+            bytes memory denied = abi.encodeWithSelector(Ownable.OwnableUnauthorizedAccount.selector, callers[i]);
+            vm.startPrank(callers[i]);
+            vm.expectRevert(denied);
+            funding.setLimits(1, 1);
+            vm.expectRevert(denied);
+            funding.setAgent(callers[i]);
+            vm.stopPrank();
+        }
+        assertEq(funding.maxPerMove(), MAX_PER_MOVE);
+        assertEq(funding.agent(), agent);
+    }
+
+    function test_limits_are_refused_when_either_side_is_wrong() public {
+        vm.startPrank(owner);
+        vm.expectRevert(ShopFunding.InvalidLimits.selector);
+        funding.setLimits(0, WEEKLY_CAP);
+        vm.expectRevert(ShopFunding.InvalidLimits.selector);
+        funding.setLimits(WEEKLY_CAP + 1, WEEKLY_CAP);
+        vm.stopPrank();
+    }
+
+    function test_settings_changes_and_new_fundings_are_announced() public {
+        address next = makeAddr("next-agent");
+        vm.startPrank(owner);
+        vm.expectEmit(address(funding));
+        emit ShopFunding.LimitsChanged(100 * USDC, 200 * USDC);
+        funding.setLimits(100 * USDC, 200 * USDC);
+        vm.expectEmit(address(funding));
+        emit ShopFunding.AgentChanged(next);
+        funding.setAgent(next);
+        vm.stopPrank();
+
+        address predicted = factory.predict(stranger, agent, MAX_PER_MOVE, WEEKLY_CAP);
+        vm.expectEmit(address(factory));
+        emit ShopFundingFactory.FundingCreated(stranger, predicted, agent, MAX_PER_MOVE, WEEKLY_CAP);
+        vm.prank(stranger);
+        factory.create(agent, MAX_PER_MOVE, WEEKLY_CAP);
+    }
+
     function test_its_address_is_known_before_it_is_created() public {
         address next = factory.predict(stranger, agent, MAX_PER_MOVE, WEEKLY_CAP);
         assertEq(next.code.length, 0);

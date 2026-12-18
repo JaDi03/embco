@@ -53,7 +53,7 @@ contract EarnForkTest is Test {
 
         // 1. Agent parks 100 USDC into Morpho
         vm.prank(agent);
-        earn.park(address(MORPHO), 100e6);
+        earn.park(address(MORPHO), 100e6, 0);
 
         assertEq(USDC.balanceOf(owner), 900e6);
         uint256 shares = MORPHO.balanceOf(owner);
@@ -63,13 +63,13 @@ contract EarnForkTest is Test {
 
         // 2. Agent unparks 40 USDC back to owner
         vm.prank(agent);
-        earn.unpark(address(MORPHO), 40e6);
+        earn.unpark(address(MORPHO), 40e6, type(uint256).max);
 
         assertApproxEqAbs(USDC.balanceOf(owner), 940e6, 2);
 
         // 3. Agent unparks all remaining shares
         vm.prank(agent);
-        earn.unparkAll(address(MORPHO));
+        earn.unparkAll(address(MORPHO), 0);
 
         assertEq(MORPHO.balanceOf(owner), 0);
         assertApproxEqAbs(USDC.balanceOf(owner), 1_000e6, 10);

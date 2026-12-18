@@ -28,7 +28,9 @@ contract ShopPayables is Ownable, Pausable, ReentrancyGuard {
     uint256 public weeklyCap;
 
     mapping(address payee => bool) public approvedPayee;
-    mapping(bytes32 invoiceRef => bool) public paid;
+    /// @dev keccak256(payee, amount) of the payment made under each invoice reference.
+    mapping(bytes32 invoiceRef => bytes32 payment) public paidAs;
+    mapping(bytes32 invoiceRef => bool) public paidByOwner;
     mapping(uint256 week => uint256 amount) public agentSpentInWeek;
 
     event Paid(bytes32 indexed invoiceRef, address indexed payee, uint256 amount, address indexed by);
@@ -56,17 +58,24 @@ contract ShopPayables is Ownable, Pausable, ReentrancyGuard {
         _setLimits(maxPerPayment_, weeklyCap_);
     }
 
-    /// @notice Pay one invoice. The agent is held to the limits; the owner is not.
+    /// @notice Pay one invoice. The agent is held to the limits and pays each invoice once. The
+    ///         owner is not held to the limits and pays each invoice once too, but can still pay an
+    ///         invoice the agent paid, unless it repeats the agent's exact supplier and amount.
     /// @param invoiceRef A unique reference for the invoice, for example a hash of its ERP name.
     function pay(address payee, uint256 amount, bytes32 invoiceRef) external nonReentrant {
         if (payee == address(0) || amount == 0 || invoiceRef == bytes32(0)) revert InvalidPayment();
-        if (paid[invoiceRef]) revert AlreadyPaid(invoiceRef);
+        bytes32 payment = keccak256(abi.encode(payee, amount));
+        bytes32 before = paidAs[invoiceRef];
         if (msg.sender == agent) {
+            if (before != bytes32(0)) revert AlreadyPaid(invoiceRef);
             _checkAgentPayment(payee, amount);
-        } else if (msg.sender != owner()) {
+        } else if (msg.sender == owner()) {
+            if (paidByOwner[invoiceRef] || before == payment) revert AlreadyPaid(invoiceRef);
+            paidByOwner[invoiceRef] = true;
+        } else {
             revert NotAuthorized();
         }
-        paid[invoiceRef] = true;
+        paidAs[invoiceRef] = payment;
         emit Paid(invoiceRef, payee, amount, msg.sender);
         usdc.safeTransferFrom(owner(), payee, amount);
     }
@@ -101,6 +110,11 @@ contract ShopPayables is Ownable, Pausable, ReentrancyGuard {
 
     function currentWeek() public view returns (uint256) {
         return (block.timestamp - startedAt) / 1 weeks;
+    }
+
+    /// @notice Whether any payment was made under `invoiceRef`.
+    function paid(bytes32 invoiceRef) external view returns (bool) {
+        return paidAs[invoiceRef] != bytes32(0);
     }
 
     /// @notice How much the agent may still pay this week.

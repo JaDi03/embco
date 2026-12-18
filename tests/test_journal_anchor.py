@@ -10,20 +10,23 @@ from eth_abi import decode, encode
 from eth_utils import keccak
 
 from agent.memory import SqliteJournal
+from agent.memory.merkle import verify_consistency
 from agent.memory.models import GENESIS, chain_hash
 from agent.memory.sqlite import _content
 from services import cli
-from services.anchor import Anchor, JournalAnchors, journal_root, mismatches
+from services.anchor import MAX_GROWTH, Anchor, JournalAnchors, journal_root, mismatches
 from services.circle import CircleError, CircleTransaction
 from services.network import TESTNET
 from services.payments import ChainError
-from services.shops.anchoring import anchor_journal, anchors_for, due, money_moved
+from services.shops.anchoring import BLOCKED, anchor_journal, anchors_for, due, money_moved
 
 SHOP = "0x" + "5c" * 20
 AGENT = "0xeAc91C9491F0D391c80f17C4267A3329Ad7Ba862"
 REGISTRY = "0x" + "a7" * 20
 NOW = datetime(2026, 10, 21, 5, 50, tzinfo=UTC)
 T0 = datetime(2026, 10, 21, 5, 48, tzinfo=UTC)
+ANCHOR_SIG = "anchor(address,bytes32,uint64,bytes32[])"
+ANCHOR_ARGS = ["address", "bytes32", "uint64", "bytes32[]"]
 
 
 def _sel(sig: str) -> bytes:
@@ -33,9 +36,11 @@ def _sel(sig: str) -> bytes:
 class FakeRegistry:
     """The JournalAnchor contract on a fake Arc node, with the same rules as the Solidity one."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_growth: int = MAX_GROWTH) -> None:
         self.anchors: list[tuple[bytes, int, int]] = []
         self.simulated: list[str | None] = []
+        self.max_growth = max_growth
+        self.by: dict[int, str] = {}  # who wrote each anchor; AGENT unless a test says otherwise
 
     def call(self, to: str, data: bytes, *, sender: str | None = None) -> bytes:
         sel, args = data[:4], data[4:]
@@ -47,18 +52,27 @@ class FakeRegistry:
         if sel == _sel("anchorAt(address,uint256)"):
             (_, i) = decode(["address", "uint256"], args)
             return encode(["(bytes32,uint64,uint64)"], [self.anchors[i]])
-        if sel == _sel("anchor(address,bytes32,uint64)"):
+        if sel == _sel("anchoredBy(address,uint256)"):
+            (_, i) = decode(["address", "uint256"], args)
+            return encode(["address"], [self.by.get(i, AGENT)])
+        if sel == _sel(ANCHOR_SIG):
             self.simulated.append(sender)
-            self.check(sender, decode(["address", "bytes32", "uint64"], args))
+            self.check(sender, decode(ANCHOR_ARGS, args))
             return b""
         raise AssertionError(f"unexpected call {sel.hex()}")
 
     def check(self, sender, args) -> None:
-        (_, _root, size) = args
+        (_, root, size, proof) = args
         if sender != AGENT:
             raise ChainError("reverted: NotShopAgent")
-        if size <= (self.anchors[-1][1] if self.anchors else 0):
+        ours = self.anchors and self.by.get(len(self.anchors) - 1, AGENT) == sender
+        last_root, last, _ = self.anchors[-1] if ours else (b"", 0, 0)
+        if size <= last:
             raise ChainError("reverted: SizeMustGrow")
+        if size - last > self.max_growth:
+            raise ChainError("reverted: GrowthTooLarge")
+        if last and not verify_consistency(last, size, last_root, root, proof):
+            raise ChainError("reverted: NotConsistent")
 
 
 class FakeCircle:
@@ -69,7 +83,7 @@ class FakeCircle:
 
     def execute_contract(self, wallet_id, contract, call_data, *, idempotency_key):
         self.keys.append(idempotency_key)
-        (_, root, size) = decode(["address", "bytes32", "uint64"], call_data[4:])
+        (_, root, size, _proof) = decode(ANCHOR_ARGS, call_data[4:])
         if not self.fail:
             self.registry.anchors.append((root, size, int(NOW.timestamp())))
         return CircleTransaction(id="tx-1", state="INITIATED")
@@ -200,6 +214,75 @@ def test_anchor_journal_writes_and_reports_it(tmp_path):
     assert event["kind"] == "anchor" and event["anchor_tx"] == "0xabc"
     assert "tx" not in event  # not shown as money that moved
     assert "3 entries" in event["text"]
+    assert len(registry.anchors) == 1
+
+
+def test_each_new_anchor_proves_it_extends_the_last_one(tmp_path):
+    registry = FakeRegistry()
+    with _journal(tmp_path) as journal:
+        assert anchor_journal(journal, _anchors(registry), NOW) is not None
+        journal._append_owner_entry("ANSWER", T0 + timedelta(seconds=9), {"note": "d"}, "INV-1")
+        journal._append_owner_entry("ANSWER", T0 + timedelta(seconds=10), {"note": "e"}, "INV-1")
+        assert anchor_journal(journal, _anchors(registry), NOW + timedelta(days=2)) is not None
+        hashes = journal.entry_hashes()
+    assert [a[1] for a in registry.anchors] == [3, 5]
+    assert registry.anchors[-1][0] == journal_root(hashes)
+
+
+def test_a_long_backlog_is_anchored_in_steps(tmp_path, monkeypatch):
+    monkeypatch.setattr("services.shops.anchoring.MAX_GROWTH", 2)
+    registry = FakeRegistry(max_growth=2)
+    with _journal(tmp_path, notes=("a", "b", "c", "d", "e")) as journal:
+        for check in range(3):  # checks 15 minutes apart
+            anchor_journal(journal, _anchors(registry), NOW + timedelta(minutes=15 * check))
+        assert [a[1] for a in registry.anchors] == [2, 4]  # one step per check while 2+ wait
+        anchor_journal(journal, _anchors(registry), NOW + timedelta(days=1))
+    assert [a[1] for a in registry.anchors] == [2, 4, 5]  # the rest on the usual schedule
+
+
+def test_the_owner_is_told_once_a_day_when_arc_refuses_the_journal(tmp_path):
+    registry = FakeRegistry()
+    registry.anchors.append((b"\x99" * 32, 2, int(T0.timestamp())))  # this agent, another journal
+    later = NOW + timedelta(days=2)
+    with _journal(tmp_path) as journal:
+        anchors = _anchors(registry)
+        told = anchor_journal(journal, anchors, later)
+        assert told["kind"] == BLOCKED and "name a new agent" in told["text"]
+        assert anchor_journal(journal, anchors, later, later - timedelta(hours=1)) is None
+        assert anchor_journal(journal, anchors, later, later - timedelta(days=1)) is not None
+    assert len(registry.anchors) == 1
+
+
+def test_an_anchor_in_a_new_place_never_reuses_an_earlier_key():
+    registry = FakeRegistry()
+    anchors = _anchors(registry)
+    root = b"\x11" * 32
+    anchors.write(root, 3)
+    registry.by[1] = "0x" + "0d" * 20  # another agent anchored in between
+    registry.anchors.append((b"\x22" * 32, 5, int(NOW.timestamp())))
+    anchors.write(root, 3)  # this agent again: a new chain with the same size and root
+    keys = anchors._payer.circle.keys
+    assert keys[0] != keys[1]
+
+
+def test_a_new_agent_starts_its_own_chain_after_the_last_one_left_junk(tmp_path):
+    registry = FakeRegistry()
+    registry.anchors.append((b"\x99" * 32, 7, int(T0.timestamp())))  # junk, larger than the journal
+    registry.by[0] = "0x" + "0d" * 20  # written by the agent the owner replaced
+    with _journal(tmp_path) as journal:
+        assert anchor_journal(journal, _anchors(registry), NOW) is not None
+        hashes = journal.entry_hashes()
+    assert registry.anchors[-1][:2] == (journal_root(hashes), 3)
+
+
+def test_a_rewritten_journal_is_not_anchored(tmp_path):
+    registry = FakeRegistry()
+    with _journal(tmp_path) as journal:
+        anchor_journal(journal, _anchors(registry), NOW)
+    (tmp_path / "other").mkdir()
+    with _journal(tmp_path / "other", notes=("x", "b", "c", "d")) as other:
+        told = anchor_journal(other, _anchors(registry), NOW + timedelta(days=2))
+    assert told["kind"] == BLOCKED and "anchor_tx" not in told
     assert len(registry.anchors) == 1
 
 

@@ -8,7 +8,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
-from eth_abi import encode
+from eth_abi import decode, encode
 from eth_utils import keccak, to_checksum_address
 
 from agent.guardrails.rules import PolicyConfig
@@ -139,6 +139,13 @@ class FakeArcChain:
                 return encode(["uint256"], [MAX_UINT if is_morpho else 0])
             if sel == _sel("allowance(address,address)"):
                 return encode(["uint256"], [allowance])
+            (value,) = decode(["uint256"], data[4:]) if len(data) == 36 else (0,)
+            if sel == _sel("previewDeposit(uint256)"):
+                return encode(["uint256"], [value * shares // assets])
+            if sel == _sel("previewWithdraw(uint256)"):
+                return encode(["uint256"], [-(-value * shares // assets)])
+            if sel == _sel("previewRedeem(uint256)"):
+                return encode(["uint256"], [value * assets // shares])
 
         raise AssertionError(f"unexpected eth_call to {to} with selector 0x{sel.hex()}")
 
@@ -191,6 +198,11 @@ def test_reads_shop_earn_and_both_6_and_18_decimal_vault_positions():
     assert state.can_unpark("earnkit") == Decimal("0")
 
 
+def test_the_agent_cannot_unpark_from_a_vault_the_owner_unlisted():
+    state = make_earn(FakeArcChain(morpho_approved=False)).read()
+    assert state.can_unpark("morpho") == Decimal("0")
+
+
 def test_when_owner_has_no_shop_earn_contract_yet_positions_are_still_read():
     state = make_earn(FakeArcChain(earn=None)).read()
     assert state.earn is None
@@ -230,8 +242,9 @@ def test_park_simulates_and_executes_with_idempotency_key():
         "tx": "0x" + "ab" * 32,
         "circle_tx": "circle-tx-1",
     }
-    expected_call = _sel("park(address,uint256)") + encode(["address", "uint256"],
-                                                           [MORPHO, 150_250_000])
+    # the vault quotes 146_943_765 shares; ShopEarn accepts no fewer than 0.5% below that
+    expected_call = _sel("park(address,uint256,uint256)") + encode(
+        ["address", "uint256", "uint256"], [MORPHO, 150_250_000, 146_209_046])
     assert chain.simulated == [(EARN, expected_call, AGENT)]
     wallet_id, contract, data, idem = circle.calls[0]
     assert (wallet_id, contract, data) == ("w-agent", EARN, expected_call)
@@ -257,8 +270,9 @@ def test_unpark_partial_amount_calls_unpark_with_6_decimal_units():
     earn = make_earn(chain, circle)
     done = earn.unpark("morpho", Decimal("80"))
 
-    expected_call = _sel("unpark(address,uint256)") + encode(["address", "uint256"],
-                                                             [MORPHO, 80_000_000])
+    # the vault quotes 78_239_609 shares to burn; ShopEarn accepts no more than 0.5% above that
+    expected_call = _sel("unpark(address,uint256,uint256)") + encode(
+        ["address", "uint256", "uint256"], [MORPHO, 80_000_000, 78_630_808])
     assert chain.simulated == [(EARN, expected_call, AGENT)]
     assert done["kind"] == "earn_unpark" and done["amount"] == "80"
 
@@ -268,9 +282,29 @@ def test_unpark_full_balance_or_none_uses_unparkAll_to_avoid_rounding_dust():
     earn = make_earn(chain, circle)
     done = earn.unpark("morpho", Decimal("204.5"))
 
-    expected_call = _sel("unparkAll(address)") + encode(["address"], [MORPHO])
+    # the vault quotes 204.5 USDC for all the shares; ShopEarn accepts no less than 0.5% below that
+    expected_call = _sel("unparkAll(address,uint256)") + encode(["address", "uint256"],
+                                                                [MORPHO, 203_477_500])
     assert chain.simulated == [(EARN, expected_call, AGENT)]
     assert done["kind"] == "earn_unpark" and done["amount"] == "204.5"
+
+
+def test_unpark_more_than_the_vault_can_pay_now_is_refused_not_turned_into_unpark_all():
+    chain = FakeArcChain()
+    earn = make_earn(chain)
+    pos = earn.read().find_vault("morpho")
+    chain.morpho_assets = 204_500_000
+    original = chain.call
+
+    def short_vault(to, data, *, sender=None):
+        if to_checksum_address(to) == MORPHO and data[:4] == _sel("maxWithdraw(address)"):
+            return encode(["uint256"], [100_000_000])  # the vault can pay out 100 USDC now
+        return original(to, data, sender=sender)
+
+    chain.call = short_vault
+    with pytest.raises(ChainError, match="can pay out only 100 USDC"):
+        earn.unpark("morpho", Decimal("150"))
+    assert chain.simulated == [] and pos is not None
 
 
 def test_simulation_revert_surfaces_shop_earn_error_names():
@@ -279,6 +313,11 @@ def test_simulation_revert_surfaces_shop_earn_error_names():
         ("OverParkLimit(uint256,uint256)", "OverParkLimit"),
         ("ZeroShares()", "ZeroShares"),
         ("ZeroAssets()", "ZeroAssets"),
+        ("VaultDidNotSpendAll(address)", "VaultDidNotSpendAll"),
+        ("GatewayDidNotSpendAll()", "GatewayDidNotSpendAll"),
+        ("Slippage(uint256,uint256)", "Slippage"),
+        ("GrowthTooLarge(uint64,uint64)", "GrowthTooLarge"),
+        ("NotConsistent()", "NotConsistent"),
     ]:
         assert revert_reason(_sel(sig) + b"\x00" * 64) == name
 

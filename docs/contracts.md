@@ -53,10 +53,10 @@ for status and troubleshooting.
 
 | Contract | Address |
 |---|---|
-| `ShopPayablesFactory` | [`0x5D455dF984C85abe160E4585E0c1139ded5d2c3b`](https://explorer.testnet.arc.io/address/0x5D455dF984C85abe160E4585E0c1139ded5d2c3b) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x5D455dF984C85abe160E4585E0c1139ded5d2c3b)) |
-| `ShopEarnFactory` | [`0xEDF589982F10CCC3c8489726FaB39124b1F683Aa`](https://explorer.testnet.arc.io/address/0xEDF589982F10CCC3c8489726FaB39124b1F683Aa) |
-| `JournalAnchor` | [`0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582`](https://explorer.testnet.arc.io/address/0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582) |
-| `DecisionVerifier` | [`0x2e23aFE44fe10378F9957030bf3B0d31998dddde`](https://explorer.testnet.arc.io/address/0x2e23aFE44fe10378F9957030bf3B0d31998dddde?tab=read_contract) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x2e23aFE44fe10378F9957030bf3B0d31998dddde)) |
+| `ShopPayablesFactory` | [`0x408437370fb854A9A8efA8c52da4279f4e020f44`](https://explorer.testnet.arc.io/address/0x408437370fb854A9A8efA8c52da4279f4e020f44) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x408437370fb854A9A8efA8c52da4279f4e020f44)) |
+| `ShopEarnFactory` | [`0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F`](https://explorer.testnet.arc.io/address/0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F) |
+| `JournalAnchor` | [`0xCB74D820295AD75307064Ea201cCCc6097F7E4f6`](https://explorer.testnet.arc.io/address/0xCB74D820295AD75307064Ea201cCCc6097F7E4f6) |
+| `DecisionVerifier` | [`0x07d3a022DD564c82f8F2D46C089D680Db009f212`](https://explorer.testnet.arc.io/address/0x07d3a022DD564c82f8F2D46C089D680Db009f212?tab=read_contract) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x07d3a022DD564c82f8F2D46C089D680Db009f212)) |
 | Morpho USDC Vault (ERC-4626, not embco's) | [`0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc`](https://explorer.testnet.arc.io/address/0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc) |
 | EarnKit USDC Vault (ERC-4626, not embco's; deposits closed) | [`0xaabbef1d3971c710276ed41ec791bbe14cdb8e88`](https://explorer.testnet.arc.io/address/0xaabbef1d3971c710276ed41ec791bbe14cdb8e88) |
 | USDC (ERC-20 interface) | `0x3600000000000000000000000000000000000000` |
@@ -93,7 +93,9 @@ refused with `NotAuthorized`.
 </figure>
 
 Each `invoiceRef` is a unique reference for the invoice (the contract documents a hash of its ERP
-name as one example), so it can be paid once and matched to its invoice. The transfer uses `transferFrom`: the money stays in the owner's wallet until the call
+name as one example), so it can be paid once and matched to its invoice. The agent pays each
+reference once, and only if nobody paid it before. The owner also pays each reference once, and can
+still pay one the agent already used, unless it repeats the agent's exact supplier and amount. The transfer uses `transferFrom`: the money stays in the owner's wallet until the call
 succeeds, and revoking the USDC allowance stops every payment.
 
 ## Limits
@@ -124,26 +126,40 @@ sets a per-park limit and a weekly cap.
 
 | Who | Can do | Cannot do |
 |---|---|---|
-| Agent | `park`: move the owner's USDC into an approved vault, within the per-park limit and the weekly cap; `unpark` / `unparkAll`: bring it back to the owner's wallet at any time; pause | Use a vault the owner did not approve, change a limit, send USDC or shares anywhere but the owner |
-| Owner | Everything the agent can, with no limit; approve vaults, set the limits and the agent; resume | Transfer ownership |
+| Agent | `park`: move the owner's USDC into an approved vault, within the per-park limit and the weekly cap; `unpark` / `unparkAll`: bring it back from an approved vault to the owner's wallet at any time; pause | Use a vault the owner did not approve, change a limit, send USDC or shares anywhere but the owner |
+| Owner | Everything the agent can, with no limit and with any USDC vault; approve vaults, set the limits and the agent; resume | Transfer ownership |
 
 Neither USDC nor vault shares stay in ShopEarn: `park` deposits with the owner as the receiver, so
 the shares go to the owner's wallet, and `unpark` redeems them back to the owner. Taking money back
-does not use the weekly cap, so the agent can always recall funds to pay a bill. Every move emits
-`Parked` or `Unparked`, which the dashboard reads for its Earn card.
+does not use the weekly cap, so the agent can always recall funds from an approved vault to pay a
+bill. Every call names the worst price it accepts: `park(vault, assets, minShares)`,
+`unpark(vault, assets, maxShares)` and `unparkAll(vault, minAssets)`. If the vault gives fewer
+shares, burns more, or pays the owner less USDC than that, the call reverts with `Slippage`. The
+agent sets each bound 0.5% from what the vault quotes just before the call. Every move emits
+`Parked`, with the USDC deposited, or `Unparked`, with the USDC the owner really received; the
+dashboard reads them for its Earn card.
 
 ## JournalAnchor: the journal, checkable by anyone
 
 After money moves, and at least once a day, the agent writes the Merkle root (RFC 9162) of its
-whole journal and how many entries it covers.
+journal and how many entries it covers.
 
 | Who | Can do | Cannot do |
 |---|---|---|
-| The agent the shop contract names | `anchor(shop, root, size)`, with a size larger than the last one | Change or remove an anchor, anchor a smaller journal |
-| Anyone | Read `latest`, `count` and `anchorAt` for any shop | Anchor for a shop that does not name them as its agent |
+| The agent the shop contract names | `anchor(shop, root, size, consistency)`, with a size larger than its own last anchor by at most `MAX_GROWTH` (10,000) entries, and the RFC 9162 consistency proof from that anchor | Change or remove an anchor, anchor a smaller journal, anchor a journal that does not start with the one it already anchored |
+| Anyone | Read `latest`, `count`, `anchorAt` and `anchoredBy` for any shop | Anchor for a shop that does not name them as its agent |
 
-The contract has no owner. `embco verify` recomputes the root from a copy of the journal and
-compares it with every anchor: a changed, removed or reordered entry gives a different root.
+The contract has no owner. Each agent's anchors form one chain: every anchor after the first
+proves on Arc that its journal starts with the entries of the one before, so within a chain
+anchored entries can never be rewritten, only followed by new ones. When the owner names a new
+agent, its first anchor starts a new chain with no proof, of at most `MAX_GROWTH` entries.
+`anchoredBy` and the `Anchored` event show on Arc which agent wrote each anchor and so where a chain
+starts. While `MAX_GROWTH` or more entries wait, the agent anchors the next `MAX_GROWTH` at every
+check; the rest follows the usual schedule. If Arc refuses the journal because it no longer starts
+with the agent's earlier anchors, the owner sees it in the activity feed once a day; naming a new
+agent starts a new chain. `embco verify` recomputes the
+root from a copy of the journal and compares it with every anchor: a changed, removed or reordered
+entry gives a different root.
 
 ## DecisionVerifier: one decision, checked by Arc
 

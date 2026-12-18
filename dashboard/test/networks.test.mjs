@@ -51,7 +51,7 @@ test("on mainnet the node is asked for at most 10,000 blocks, from the mainnet f
 
 test("Arc's verifier is the one of the shop's network", () => {
   assert.match(verifierPage(MAINNET), /^https:\/\/explorer\.arc\.io\/address\/0x69e31Af302Ee222204AA78099D39a2956F5C95d6/);
-  assert.match(verifierPage(), /explorer\.testnet\.arc\.io\/address\/0x2e23aFE44fe10378F9957030bf3B0d31998dddde/);
+  assert.match(verifierPage(), /explorer\.testnet\.arc\.io\/address\/0x07d3a022DD564c82f8F2D46C089D680Db009f212/);
 });
 
 test("a new shop's agent wallets are made on the network chosen", async () => {

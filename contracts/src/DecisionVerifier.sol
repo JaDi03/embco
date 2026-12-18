@@ -20,7 +20,9 @@ interface IShopFactory {
 ///         The contract hashes the entry as the journal does (sha256 of "embco-journal-v1\n",
 ///         the previous entry's hash, "\n" and the entry's canonical JSON), follows the path and
 ///         compares the root with the one the shop's agent wrote in JournalAnchor. Only then does
-///         it read the decision out of the entry it just checked and return it. Only shops the
+///         it read the decision out of the entry it just checked and return it. The payment and
+///         payment transaction it returns are what the agent recorded; they are not checked
+///         against the payment on chain. Only shops the
 ///         shop factory created are checked: any contract can name an agent and an owner, but
 ///         only the owner's own wallet can list a shop under that owner in the factory. It has no
 ///         owner, no state and nothing to upgrade.
@@ -38,8 +40,8 @@ contract DecisionVerifier {
         string reason;
         string amount;
         string supplier;
-        string payment;
-        string paymentTx;
+        string payment; // as the agent recorded it; not checked against the payment on chain
+        string paymentTx; // as the agent recorded it; not checked against the payment on chain
         string decidedAt;
         uint256 records;
         uint64 anchoredAt;

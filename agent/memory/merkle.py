@@ -52,6 +52,52 @@ def _path(index: int, hashes: Sequence[bytes]) -> list[bytes]:
     return [*_path(index - split, hashes[split:]), _subtree(hashes[:split])]
 
 
+def consistency_proof(leaves: Sequence[bytes], old_size: int) -> list[bytes]:
+    """RFC 9162 section 2.1.4.1: the hashes that show the tree of the first `old_size` leaves is
+    the start of the tree of all `leaves`."""
+    if not 0 < old_size < len(leaves):
+        raise IndexError(f"no consistency proof from {old_size} to {len(leaves)} leaves")
+    return _subproof(old_size, [leaf_hash(d) for d in leaves], True)
+
+
+def _subproof(m: int, hashes: Sequence[bytes], whole: bool) -> list[bytes]:
+    if m == len(hashes):
+        return [] if whole else [_subtree(hashes)]
+    split = 1 << ((len(hashes) - 1).bit_length() - 1)
+    if m <= split:
+        return [*_subproof(m, hashes[:split], whole), _subtree(hashes[split:])]
+    return [*_subproof(m - split, hashes[split:], False), _subtree(hashes[:split])]
+
+
+def verify_consistency(old_size: int, size: int, old_root: bytes, new_root: bytes,
+                       proof: Sequence[bytes]) -> bool:
+    """RFC 9162 section 2.1.4.2, the same steps JournalAnchor runs on Arc. Never raises on a bad
+    proof: it returns False."""
+    if not 0 < old_size < size or not proof:
+        return False
+    path = list(proof)
+    if old_size & (old_size - 1) == 0:
+        path.insert(0, old_root)
+    fn, sn = old_size - 1, size - 1
+    while fn & 1:
+        fn >>= 1
+        sn >>= 1
+    fr = sr = path[0]
+    for c in path[1:]:
+        if sn == 0:
+            return False
+        if fn & 1 or fn == sn:
+            fr, sr = node_hash(c, fr), node_hash(c, sr)
+            while fn and not fn & 1:
+                fn >>= 1
+                sn >>= 1
+        else:
+            sr = node_hash(sr, c)
+        fn >>= 1
+        sn >>= 1
+    return fr == old_root and sr == new_root and sn == 0
+
+
 def verify_inclusion(data: bytes, index: int, size: int, proof: Sequence[bytes],
                      expected_root: bytes) -> bool:
     """RFC 9162 section 2.1.3.2: does leaf `data` sit at `index` in a tree of `size` leaves with

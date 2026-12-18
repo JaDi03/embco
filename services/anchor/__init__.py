@@ -3,11 +3,13 @@
 from services.anchor.audit import Audit, AuditError, audit, report
 from services.anchor.client import (
     JOURNAL_ANCHOR,
+    MAX_GROWTH,
     Anchor,
     JournalAnchors,
+    journal_consistency,
     journal_root,
     mismatches,
 )
 
-__all__ = ["JOURNAL_ANCHOR", "Anchor", "Audit", "AuditError", "JournalAnchors", "audit",
-           "journal_root", "mismatches", "report"]
+__all__ = ["JOURNAL_ANCHOR", "MAX_GROWTH", "Anchor", "Audit", "AuditError", "JournalAnchors",
+           "audit", "journal_consistency", "journal_root", "mismatches", "report"]
