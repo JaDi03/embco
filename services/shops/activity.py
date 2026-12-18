@@ -101,6 +101,17 @@ def limits_read(at: datetime, before: PolicyConfig | None, now: PolicyConfig,
                    per_payment=str(now.max_per_payment), weekly=str(now.weekly_budget))]
 
 
+def last_at(folder: Path, kind: str) -> datetime | None:
+    """When the newest event of `kind` in the feed happened, if there is one."""
+    for event in reversed(read_activity(folder, limit=MAX_EVENTS)):
+        if event.get("kind") == kind:
+            try:
+                return datetime.fromisoformat(event["at"])
+            except (KeyError, TypeError, ValueError):
+                return None
+    return None
+
+
 def logged_limits(folder: Path) -> tuple[Decimal, Decimal] | None:
     """The limits in the newest limits event of the feed, if it carries them."""
     for event in reversed(read_activity(folder, limit=MAX_EVENTS)):

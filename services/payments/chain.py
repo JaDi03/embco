@@ -38,7 +38,9 @@ _ERRORS = [
     "SafeERC20FailedOperation(address)", "OwnershipFixed()", "ReentrancyGuardReentrantCall()",
     "OverMoveLimit(uint256,uint256)", "InvalidAmount()", "VaultNotApproved(address)",
     "InvalidVaultAsset(address,address)", "OverParkLimit(uint256,uint256)",
-    "ZeroShares()", "ZeroAssets()",
+    "ZeroShares()", "ZeroAssets()", "VaultDidNotSpendAll(address)", "GatewayDidNotSpendAll()",
+    "Slippage(uint256,uint256)", "NotShopAgent(address,address)", "SizeMustGrow(uint64,uint64)",
+    "GrowthTooLarge(uint64,uint64)", "NotConsistent()",
 ]
 _KNOWN = {keccak(text=sig)[:4]: sig.split("(")[0] for sig in _ERRORS}
 _ERROR_STRING = keccak(text="Error(string)")[:4]
@@ -147,7 +149,8 @@ class ArcRpc:
     def payment_tx(self, shop: str, ref: bytes, by: str, since: datetime,
                    first_block: int | None = None) -> str | None:
         """The transaction in which `by` paid this invoice reference through the shop contract,
-        or None. The contract pays a reference once, so its Paid event is the only one. Reads
+        or None. The contract lets each caller pay a reference at most once, so `by` has at most
+        one Paid event for it. Reads
         the newest ranges first and stops at ranges older than `since`."""
         by_topic = "0x" + "00" * 12 + to_checksum_address(by)[2:].lower()
         first_block = self._first_block if first_block is None else first_block

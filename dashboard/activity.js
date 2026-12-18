@@ -17,7 +17,7 @@ const ACTOR_OF = {
   sending: "CONTRACT", paid: "CONTRACT", limits: "CONTRACT",
   recorded: "ERP", closed: "ERP",
   not_paid: "GUARD", guard: "GUARD",
-  error: "ERROR",
+  error: "ERROR", anchor_blocked: "ERROR",
 };
 export const actorOf = (kind) => ACTOR_OF[kind] ?? "REFLEX";
 

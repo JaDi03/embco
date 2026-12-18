@@ -38,7 +38,7 @@ from services.payments import (
 from services.payments.encoding import ref_scope
 from services.settings import Settings
 from services.shops import activity, balances, chat, earn_moves
-from services.shops.anchoring import anchor_journal, anchors_for
+from services.shops.anchoring import BLOCKED, anchor_journal, anchors_for
 from services.shops.inbox import take_answers, take_signatures
 from services.shops.invoice_notes import current_decisions, write_notes
 from services.shops.owner_view import decision_view
@@ -424,7 +424,8 @@ def run_shop(
             balances.record_balance(folder, balances.balance_point(report.at, views["earn"],
                                                                    views["unified_balance"]))
             earn_moves.update_moves(folder, earn)
-            if anchored := anchor_journal(journal, anchors, report.at):
+            if anchored := anchor_journal(journal, anchors, report.at,
+                                          activity.last_at(folder, BLOCKED)):
                 activity.append_activity(folder, [anchored])
             session =report.thought.session if report.thought else None
             if (session and session.finished) or balances.read_seen(folder) is None:
