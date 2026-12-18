@@ -74,6 +74,71 @@ contract ShopPayablesTest is Test {
         shop.pay(supplier, 100 * USDC, ref("PINV-1"));
     }
 
+    function test_an_agent_dust_payment_does_not_block_the_owner_paying_the_real_invoice() public {
+        agentPays(1, "PINV-42"); // the agent spends the real invoice's reference on 1 unit
+        vm.prank(owner);
+        shop.pay(supplier, 2_000 * USDC, ref("PINV-42"));
+        assertEq(usdc.balanceOf(supplier), 2_000 * USDC + 1);
+        assertTrue(shop.paidByOwner(ref("PINV-42")));
+    }
+
+    function test_the_agent_paying_another_supplier_does_not_block_the_owner() public {
+        address other = makeAddr("other-supplier");
+        vm.prank(owner);
+        shop.setPayee(other, true);
+        vm.prank(agent);
+        shop.pay(other, 100 * USDC, ref("PINV-42"));
+        vm.prank(owner);
+        shop.pay(supplier, 100 * USDC, ref("PINV-42"));
+        assertEq(usdc.balanceOf(supplier), 100 * USDC);
+    }
+
+    function test_the_owner_never_pays_an_invoice_twice() public {
+        vm.startPrank(owner);
+        shop.pay(supplier, 100 * USDC, ref("PINV-1"));
+        vm.expectRevert(abi.encodeWithSelector(ShopPayables.AlreadyPaid.selector, ref("PINV-1")));
+        shop.pay(supplier, 200 * USDC, ref("PINV-1"));
+        vm.stopPrank();
+        vm.expectRevert(abi.encodeWithSelector(ShopPayables.AlreadyPaid.selector, ref("PINV-1")));
+        agentPays(100 * USDC, "PINV-1");
+    }
+
+    function test_the_owner_overriding_the_agent_does_so_once() public {
+        agentPays(1, "PINV-42");
+        vm.startPrank(owner);
+        shop.pay(supplier, 2_000 * USDC, ref("PINV-42"));
+        vm.expectRevert(abi.encodeWithSelector(ShopPayables.AlreadyPaid.selector, ref("PINV-42")));
+        shop.pay(supplier, 1_000 * USDC, ref("PINV-42"));
+        vm.stopPrank();
+    }
+
+    function test_settings_changes_and_new_shops_are_announced() public {
+        address next = makeAddr("next-agent");
+        vm.startPrank(owner);
+        vm.expectEmit(address(shop));
+        emit ShopPayables.PayeeSet(stranger, true);
+        shop.setPayee(stranger, true);
+        vm.expectEmit(address(shop));
+        emit ShopPayables.LimitsChanged(100 * USDC, 200 * USDC);
+        shop.setLimits(100 * USDC, 200 * USDC);
+        vm.expectEmit(address(shop));
+        emit ShopPayables.AgentChanged(next);
+        shop.setAgent(next);
+        vm.stopPrank();
+
+        address created = vm.computeCreateAddress(address(factory), vm.getNonce(address(factory)));
+        vm.expectEmit(address(factory));
+        emit ShopPayablesFactory.ShopCreated(stranger, created, agent, MAX_PER_PAYMENT, WEEKLY_CAP);
+        vm.prank(stranger);
+        factory.create(agent, MAX_PER_PAYMENT, WEEKLY_CAP);
+    }
+
+    function test_a_stranger_cannot_pay_even_an_unpaid_invoice() public {
+        vm.prank(stranger);
+        vm.expectRevert(ShopPayables.NotAuthorized.selector);
+        shop.pay(supplier, 1, ref("PINV-9"));
+    }
+
     function test_revoking_the_approval_stops_every_payment() public {
         vm.prank(owner);
         usdc.approve(address(shop), 0);

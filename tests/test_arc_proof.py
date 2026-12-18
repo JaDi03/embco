@@ -11,6 +11,7 @@ from eth_abi import decode
 
 from agent.guardrails.rules import OwnerAnswer, Verdict, fingerprint
 from agent.memory import SqliteJournal, remember
+from agent.memory.merkle import consistency_proof
 from agent.memory.sqlite import export_journal
 from services.anchor import Anchor, AuditError, journal_root
 from services.anchor.decision import make_decision_bundle
@@ -44,9 +45,12 @@ def fixture() -> dict:
     anchors = [Anchor(journal_root(hashes[:3]).hex(), 3, T0),
                Anchor(journal_root(hashes).hex(), len(hashes), T0)]
     bundle = make_decision_bundle(data, "s1", "PINV-1", anchors)
+    leaves = [bytes.fromhex(h) for h in hashes]
+    consistency = [[], ["0x" + h.hex() for h in consistency_proof(leaves, 3)]]
     return {
         "shop": data["shop"],
-        "anchors": [{"root": "0x" + a.root, "size": a.size} for a in anchors],
+        "anchors": [{"root": "0x" + a.root, "size": a.size, "consistency": c}
+                    for a, c in zip(anchors, consistency, strict=True)],
         "proof": arc_proof(bundle, anchors),
         "expected": {"invoice": "PINV-1", "decision": "PAY_NOW", "reason": "ok",
                      "amount": "125.5", "supplier": "S", "payment": "COMPLETE", "paymentTx": "",

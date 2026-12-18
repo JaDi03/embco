@@ -26,7 +26,10 @@ interface IERC4626 is IERC20 {
 ///        owner grants this contract) and the redeemed USDC goes directly to `owner()`.
 ///      - The agent is held to `approvedVault`, `maxPerPark`, `weeklyCap`, and `paused()` on `park`.
 ///      - `unpark` and `unparkAll` always return USDC to `owner()` and do not consume the weekly park
-///        cap or require the per-park limit, so the agent can always recall funds to pay invoices.
+///        cap or require the per-park limit, so the agent can always recall funds from an approved
+///        vault to pay invoices. Only the owner can withdraw from a vault that is not approved.
+///      - Every call names the worst price it accepts (`minShares`, `maxShares`, `minAssets`), so a
+///        vault whose price moved within the same block cannot hand back less than the caller expected.
 contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -57,6 +60,7 @@ contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
     error ZeroShares();
     error VaultDidNotSpendAll(address vault);
     error ZeroAssets();
+    error Slippage(uint256 got, uint256 bound);
     error OwnershipFixed();
 
     constructor(IERC20 usdc_, address owner_, address agent_, uint256 maxPerPark_, uint256 weeklyCap_) Ownable(owner_) {
@@ -68,7 +72,8 @@ contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
     }
 
     /// @notice Deposit `assets` of the owner's USDC into `vault`, minting vault shares directly to `owner()`.
-    function park(address vault, uint256 assets) external nonReentrant returns (uint256 shares) {
+    /// @param minShares The fewest shares the caller accepts for `assets`.
+    function park(address vault, uint256 assets, uint256 minShares) external nonReentrant returns (uint256 shares) {
         if (vault == address(0)) revert InvalidAddress();
         if (assets == 0) revert InvalidAmount();
         if (msg.sender == agent) {
@@ -83,32 +88,42 @@ contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
         usdc.forceApprove(vault, assets);
         shares = IERC4626(vault).deposit(assets, owner_);
         if (shares == 0) revert ZeroShares();
+        if (shares < minShares) revert Slippage(shares, minShares);
         if (usdc.allowance(address(this), vault) != 0) revert VaultDidNotSpendAll(vault);
         emit Parked(vault, assets, shares, msg.sender);
     }
 
     /// @notice Withdraw exact `assets` of USDC from `vault` back to `owner()`, burning the owner's shares.
     ///         Does not count against `weeklyCap` or `maxPerPark`.
-    function unpark(address vault, uint256 assets) external nonReentrant returns (uint256 shares) {
+    /// @param maxShares The most shares the caller accepts to burn for `assets`.
+    function unpark(address vault, uint256 assets, uint256 maxShares) external nonReentrant returns (uint256 shares) {
         if (vault == address(0)) revert InvalidAddress();
         if (assets == 0) revert InvalidAmount();
         _checkUnparkCaller(vault);
         address owner_ = owner();
+        uint256 before = usdc.balanceOf(owner_);
         shares = IERC4626(vault).withdraw(assets, owner_, owner_);
         if (shares == 0) revert ZeroShares();
-        emit Unparked(vault, assets, shares, msg.sender);
+        if (shares > maxShares) revert Slippage(shares, maxShares);
+        uint256 received = usdc.balanceOf(owner_) - before;
+        if (received < assets) revert Slippage(received, assets);
+        emit Unparked(vault, received, shares, msg.sender);
     }
 
     /// @notice Redeem all of the owner's shares in `vault` back to `owner()` in USDC, avoiding
     ///         ERC-4626 `previewWithdraw` ceiling rounding reverts or leftover dust shares.
-    function unparkAll(address vault) external nonReentrant returns (uint256 assets) {
+    /// @param minAssets The least USDC the caller accepts for all of the owner's shares.
+    function unparkAll(address vault, uint256 minAssets) external nonReentrant returns (uint256 assets) {
         if (vault == address(0)) revert InvalidAddress();
         _checkUnparkCaller(vault);
         address owner_ = owner();
         uint256 shares = IERC4626(vault).balanceOf(owner_);
         if (shares == 0) revert ZeroShares();
-        assets = IERC4626(vault).redeem(shares, owner_, owner_);
+        uint256 before = usdc.balanceOf(owner_);
+        IERC4626(vault).redeem(shares, owner_, owner_);
+        assets = usdc.balanceOf(owner_) - before;
         if (assets == 0) revert ZeroAssets();
+        if (assets < minAssets) revert Slippage(assets, minAssets);
         emit Unparked(vault, assets, shares, msg.sender);
     }
 
@@ -169,7 +184,7 @@ contract ShopEarn is Ownable, Pausable, ReentrancyGuard {
     function _checkUnparkCaller(address vault) private view {
         if (msg.sender == agent) {
             _requireNotPaused();
-            if (!approvedVault[vault]) _checkVaultAsset(vault);
+            if (!approvedVault[vault]) revert VaultNotApproved(vault);
         } else if (msg.sender == owner()) {
             _checkVaultAsset(vault);
         } else {

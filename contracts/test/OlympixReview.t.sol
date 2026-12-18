@@ -14,6 +14,7 @@ import {ShopFundingFactory} from "../src/ShopFundingFactory.sol";
 import {ShopPayables} from "../src/ShopPayables.sol";
 import {ShopPayablesFactory} from "../src/ShopPayablesFactory.sol";
 import {MockUSDC} from "./MockUSDC.sol";
+import {MerkleTree} from "./MerkleTree.sol";
 import {MockERC4626} from "./ShopEarn.t.sol";
 import {MockGateway} from "./ShopFunding.t.sol";
 import {Reader, OwnedShop, ShopList} from "./DecisionVerifier.t.sol";
@@ -142,9 +143,9 @@ contract OlyConfigVault is IERC4626 {
         }
 
         function _hit() private {
-            if (inner == 0) earn.park(address(this), 1);
-            else if (inner == 1) earn.unpark(address(this), 1);
-            else if (inner == 2) earn.unparkAll(address(this));
+            if (inner == 0) earn.park(address(this), 1, 0);
+            else if (inner == 1) earn.unpark(address(this), 1, type(uint256).max);
+            else if (inner == 2) earn.unparkAll(address(this), 0);
         }
     }
 
@@ -219,7 +220,7 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(agent);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultDidNotSpendAll.selector, address(odd)));
-                earn.park(address(odd), 100 * USDC);
+                earn.park(address(odd), 100 * USDC, 0);
                 _assertNothingMoved(before);
             }
 
@@ -228,7 +229,7 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(owner);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultDidNotSpendAll.selector, address(odd)));
-                earn.park(address(odd), 100 * USDC);
+                earn.park(address(odd), 100 * USDC, 0);
                 _assertNothingMoved(before);
             }
 
@@ -237,7 +238,7 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(agent);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultDidNotSpendAll.selector, address(odd)));
-                earn.park(address(odd), 100 * USDC);
+                earn.park(address(odd), 100 * USDC, 0);
                 _assertNothingMoved(before);
             }
 
@@ -248,14 +249,14 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(agent);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultDidNotSpendAll.selector, address(odd)));
-                earn.park(address(odd), assets);
+                earn.park(address(odd), assets, 0);
                 _assertNothingMoved(before);
             }
 
             function test_F01_conformingVaultStillParks_leavesNoAllowanceOrBalance() public {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(agent);
-                uint256 shares = earn.park(address(good), 100 * USDC);
+                uint256 shares = earn.park(address(good), 100 * USDC, 0);
                 assertGt(shares, 0);
                 assertEq(good.balanceOf(owner), shares, "shares minted to the owner");
                 assertEq(usdc.allowance(address(earn), address(good)), 0, "allowance to the vault is 0");
@@ -267,50 +268,53 @@ contract OlyConfigVault is IERC4626 {
             function testFuzz_F01_conformingVaultAlwaysLeavesZero(uint256 assets) public {
                 assets = bound(assets, 1, MAX_PER_PARK);
                 vm.prank(agent);
-                earn.park(address(good), assets);
+                earn.park(address(good), assets, 0);
                 assertEq(usdc.allowance(address(earn), address(good)), 0);
                 assertEq(usdc.balanceOf(address(earn)), 0);
             }
 
-            // ---- F-04 (OPEN: no slippage bound) --------------------------------------------------------
+            // ---- F-04 (fixed: every call names the worst price it accepts) ----------------------------
 
-            function test_F04_parkWithoutSlippageBound_openFinding() public {
+            function test_F04_parkBelowMinSharesReverts() public {
                 odd.set(100, 1, type(uint256).max); // pulls everything, mints ONE share
+                uint256 minShares = MAX_PER_PARK * 995 / 1000;
                 uint256 before = usdc.balanceOf(owner);
+                vm.expectRevert(abi.encodeWithSelector(ShopEarn.Slippage.selector, 1, minShares));
                 vm.prank(agent);
-                uint256 shares = earn.park(address(odd), MAX_PER_PARK);
-                assertEq(shares, 1, "a 300 USDC deposit bought 1 share and ShopEarn accepted it");
-                assertEq(odd.balanceOf(owner), 1);
-                assertEq(usdc.balanceOf(owner), before - MAX_PER_PARK);
-                assertEq(usdc.balanceOf(address(odd)), MAX_PER_PARK);
+                earn.park(address(odd), MAX_PER_PARK, minShares);
+                assertEq(usdc.balanceOf(owner), before, "nothing left the owner's wallet");
             }
 
             function _parkIntoOdd(uint256 assets) internal {
                 vm.prank(agent);
-                earn.park(address(odd), assets);
+                earn.park(address(odd), assets, 0);
                 assertEq(odd.balanceOf(owner), assets);
             }
 
-            function test_F04_unparkAllWithoutSlippageBound_openFinding() public {
+            function test_F04_unparkAllBelowMinAssetsReverts() public {
                 _parkIntoOdd(MAX_PER_PARK);
                 odd.set(100, 0, 1); // redeem now pays 1 wei for every share
-                uint256 before = usdc.balanceOf(owner);
+                uint256 minAssets = MAX_PER_PARK * 995 / 1000;
+                vm.expectRevert(abi.encodeWithSelector(ShopEarn.Slippage.selector, 1, minAssets));
                 vm.prank(agent);
-                uint256 got = earn.unparkAll(address(odd));
-                assertEq(got, 1, "unparkAll accepted 1 wei for 300 USDC of shares");
-                assertEq(usdc.balanceOf(owner), before + 1);
-                assertEq(odd.balanceOf(owner), 0, "all shares burned");
-                assertEq(usdc.balanceOf(address(odd)), MAX_PER_PARK - 1, "vault kept the rest");
+                earn.unparkAll(address(odd), minAssets);
+                assertEq(odd.balanceOf(owner), MAX_PER_PARK, "the owner keeps the shares");
             }
 
-            function test_F04_unparkWithoutSlippageBound_openFinding() public {
+            function test_F04_unparkThatPaysLessThanAskedReverts() public {
                 _parkIntoOdd(MAX_PER_PARK);
                 odd.set(100, 0, 1); // withdraw burns all the shares asked for but pays 1 wei
-                uint256 before = usdc.balanceOf(owner);
+                vm.expectRevert(abi.encodeWithSelector(ShopEarn.Slippage.selector, 1, MAX_PER_PARK));
                 vm.prank(owner);
-                uint256 burned = earn.unpark(address(odd), MAX_PER_PARK);
-                assertEq(burned, MAX_PER_PARK);
-                assertEq(usdc.balanceOf(owner), before + 1, "owner got 1 wei, ShopEarn did not check");
+                earn.unpark(address(odd), MAX_PER_PARK, type(uint256).max);
+                assertEq(odd.balanceOf(owner), MAX_PER_PARK, "the owner keeps the shares");
+            }
+
+            function test_F04_unparkThatBurnsMoreThanMaxSharesReverts() public {
+                _parkIntoOdd(MAX_PER_PARK);
+                vm.expectRevert(abi.encodeWithSelector(ShopEarn.Slippage.selector, 100 * USDC, 100 * USDC - 1));
+                vm.prank(agent);
+                earn.unpark(address(odd), 100 * USDC, 100 * USDC - 1);
             }
 
             // ---- F-09 (ACCEPTED RISK, optional ShopEarn.park variant) ----------------------------------
@@ -323,7 +327,7 @@ contract OlyConfigVault is IERC4626 {
                 assertEq(earn.remainingThisWeek(), 0);
                 vm.prank(agent);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.OverWeeklyCap.selector, 1, 0));
-                earn.park(address(good), 1);
+                earn.park(address(good), 1, 0);
 
                 vm.warp(start + 1 weeks); // one second later, a new window
                 assertEq(earn.currentWeek(), 1);
@@ -334,10 +338,10 @@ contract OlyConfigVault is IERC4626 {
 
             function _parkCap() internal {
                 vm.startPrank(agent);
-                earn.park(address(good), 300 * USDC);
-                earn.park(address(good), 300 * USDC);
-                earn.park(address(good), 300 * USDC);
-                earn.park(address(good), 100 * USDC);
+                earn.park(address(good), 300 * USDC, 0);
+                earn.park(address(good), 300 * USDC, 0);
+                earn.park(address(good), 300 * USDC, 0);
+                earn.park(address(good), 100 * USDC, 0);
                 vm.stopPrank();
             }
 
@@ -347,7 +351,7 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(stranger);
                 vm.expectRevert(ShopEarn.NotAuthorized.selector);
-                earn.park(address(good), 1 * USDC);
+                earn.park(address(good), 1 * USDC, 0);
                 assertEq(usdc.balanceOf(owner), before);
                 assertEq(good.balanceOf(owner), 0);
             }
@@ -358,11 +362,11 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.startPrank(caller);
                 vm.expectRevert(ShopEarn.NotAuthorized.selector);
-                earn.park(address(good), assets);
+                earn.park(address(good), assets, 0);
                 vm.expectRevert(ShopEarn.NotAuthorized.selector);
-                earn.unpark(address(good), assets);
+                earn.unpark(address(good), assets, type(uint256).max);
                 vm.expectRevert(ShopEarn.NotAuthorized.selector);
-                earn.unparkAll(address(good));
+                earn.unparkAll(address(good), 0);
                 vm.stopPrank();
                 assertEq(usdc.balanceOf(owner), before);
             }
@@ -372,17 +376,17 @@ contract OlyConfigVault is IERC4626 {
                 uint256 before = usdc.balanceOf(owner);
                 vm.prank(agent);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.VaultNotApproved.selector, address(other)));
-                earn.park(address(other), 1 * USDC);
+                earn.park(address(other), 1 * USDC, 0);
                 assertEq(usdc.balanceOf(owner), before);
             }
 
             function test_F13_agentIsHeldToLimitsAndPause() public {
                 vm.startPrank(agent);
                 vm.expectRevert(abi.encodeWithSelector(ShopEarn.OverParkLimit.selector, MAX_PER_PARK + 1, MAX_PER_PARK));
-                earn.park(address(good), MAX_PER_PARK + 1);
+                earn.park(address(good), MAX_PER_PARK + 1, 0);
                 earn.pause();
                 vm.expectRevert(Pausable.EnforcedPause.selector);
-                earn.park(address(good), 1);
+                earn.park(address(good), 1, 0);
                 vm.stopPrank();
                 assertEq(usdc.balanceOf(owner), 10_000 * USDC);
             }
@@ -392,21 +396,21 @@ contract OlyConfigVault is IERC4626 {
                 usdc.approve(address(earn), 0);
                 vm.prank(agent);
                 vm.expectRevert(bytes("allowance"));
-                earn.park(address(good), 1 * USDC);
+                earn.park(address(good), 1 * USDC, 0);
                 assertEq(usdc.balanceOf(owner), 10_000 * USDC);
                 assertEq(earn.agentParkedInWeek(0), 0);
             }
 
             function test_F13_sharesAndUsdcOnlyEverGoToTheOwnerAndVault() public {
                 vm.prank(agent);
-                earn.park(address(good), 100 * USDC);
+                earn.park(address(good), 100 * USDC, 0);
                 assertEq(good.balanceOf(agent), 0);
                 assertEq(good.balanceOf(stranger), 0);
                 assertEq(good.balanceOf(address(earn)), 0);
                 assertEq(usdc.balanceOf(agent), 0);
                 assertEq(usdc.balanceOf(address(earn)), 0);
                 vm.prank(agent);
-                earn.unparkAll(address(good));
+                earn.unparkAll(address(good), 0);
                 assertEq(usdc.balanceOf(owner), 10_000 * USDC, "unpark pays the owner, never the agent");
                 assertEq(usdc.balanceOf(agent), 0);
             }
@@ -439,29 +443,32 @@ contract OlyConfigVault is IERC4626 {
 
             function test_F14_controlWithoutCallbackSucceeds() public {
                 OlyReenterVault rv = _reenterSetup(9);
+                // Past every check up to the vault: it reports 1 asset but pays nothing, so only the
+                // received-USDC check refuses it.
                 vm.prank(owner);
-                assertEq(earn.unparkAll(address(rv)), 1);
+                vm.expectRevert(ShopEarn.ZeroAssets.selector);
+                earn.unparkAll(address(rv), 0);
             }
 
             function test_F14_unparkAllCannotBeReentered_byUnparkAll() public {
                 OlyReenterVault rv = _reenterSetup(2);
                 vm.prank(owner);
                 _guard();
-                earn.unparkAll(address(rv));
+                earn.unparkAll(address(rv), 0);
             }
 
             function test_F14_unparkAllCannotBeReentered_byUnpark() public {
                 OlyReenterVault rv = _reenterSetup(1);
                 vm.prank(owner);
                 _guard();
-                earn.unparkAll(address(rv));
+                earn.unparkAll(address(rv), 0);
             }
 
             function test_F14_unparkAllCannotBeReentered_byPark() public {
                 OlyReenterVault rv = _reenterSetup(0);
                 vm.prank(owner);
                 _guard();
-                earn.unparkAll(address(rv));
+                earn.unparkAll(address(rv), 0);
             }
 
             function test_F14_unparkCannotBeReentered_byEveryEntry() public {
@@ -469,7 +476,7 @@ contract OlyConfigVault is IERC4626 {
                     OlyReenterVault rv = _reenterSetup(inner);
                     vm.prank(owner);
                     _guard();
-                    earn.unpark(address(rv), 1);
+                    earn.unpark(address(rv), 1, type(uint256).max);
                 }
             }
 
@@ -479,7 +486,7 @@ contract OlyConfigVault is IERC4626 {
                     uint256 before = usdc.balanceOf(owner);
                     vm.prank(owner);
                     _guard();
-                    earn.park(address(rv), 5 * USDC);
+                    earn.park(address(rv), 5 * USDC, 0);
                     assertEq(usdc.balanceOf(owner), before, "the whole call rolled back");
                     assertEq(usdc.balanceOf(address(earn)), 0);
                 }
@@ -490,7 +497,8 @@ contract OlyConfigVault is IERC4626 {
                 // reentry tests above only the reentrancy guard can be what refuses the callback.
                 OlyReenterVault rv = _reenterSetup(9);
                 vm.prank(address(rv));
-                assertEq(earn.unparkAll(address(rv)), 1);
+                vm.expectRevert(ShopEarn.ZeroAssets.selector);
+                earn.unparkAll(address(rv), 0);
             }
         }
 
@@ -916,68 +924,67 @@ contract OlyConfigVault is IERC4626 {
                 shop = factory.create(agent, 1, 1);
             }
 
-            function test_F02_agentCanExhaustSizeSpace_openFinding() public {
-                uint64 max = type(uint64).max;
-                vm.startPrank(agent);
-                registry.anchor(address(shop), bytes32("honest"), 5);
-                registry.anchor(address(shop), bytes32("junk"), max); // size space is now used up
-                vm.stopPrank();
-                assertEq(registry.latest(address(shop)).size, max);
+            bytes32[] none;
 
-                // The same agent can never anchor again, whatever the size...
-                vm.startPrank(agent);
-                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.SizeMustGrow.selector, max, max));
-                registry.anchor(address(shop), bytes32("again"), max);
-                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.SizeMustGrow.selector, max, uint64(6)));
-                registry.anchor(address(shop), bytes32("real"), 6);
-                vm.stopPrank();
-
-                // ...and the owner replacing the agent does not help: the registry is stuck for this shop.
-                vm.prank(owner);
-                shop.setAgent(newAgent);
-                assertEq(shop.agent(), newAgent);
-                vm.prank(newAgent);
-                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.SizeMustGrow.selector, max, max));
-                registry.anchor(address(shop), bytes32("fresh"), max);
-                vm.prank(newAgent);
-                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.SizeMustGrow.selector, max, uint64(7)));
-                registry.anchor(address(shop), bytes32("fresh"), 7);
-                assertEq(registry.count(address(shop)), 2, "no further anchor can ever be added");
+            function _root(uint256 n) internal pure returns (bytes32) {
+                return MerkleTree.root(MerkleTree.leaves(n));
             }
 
-            function testFuzz_F02_afterExhaustionNoSizeCanBeAnchored_openFinding(uint64 size, bytes32 root) public {
+            function test_F02_agentCannotExhaustSizeSpace() public {
                 uint64 max = type(uint64).max;
+                vm.startPrank(agent);
+                registry.anchor(address(shop), _root(5), 5, none);
+                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.GrowthTooLarge.selector, uint64(5), max));
+                registry.anchor(address(shop), bytes32("junk"), max, none);
+                vm.stopPrank();
+
+                // The shop keeps anchoring its real journal, with the same agent or a new one.
+                bytes32 root6 = _root(6); // before the prank: sha256 is a call and would take it
+                bytes32[] memory proof6 = MerkleTree.consistency(MerkleTree.leaves(6), 5);
                 vm.prank(agent);
-                registry.anchor(address(shop), bytes32("junk"), max);
+                registry.anchor(address(shop), root6, 6, proof6);
                 vm.prank(owner);
                 shop.setAgent(newAgent);
+                bytes32 root7 = _root(7);
+                bytes32[] memory proof7 = MerkleTree.consistency(MerkleTree.leaves(7), 6);
                 vm.prank(newAgent);
-                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.SizeMustGrow.selector, max, size));
-                registry.anchor(address(shop), root, size);
-            }
-
-            function test_F03_unrelatedRootWithLargerSizeAccepted_openFinding() public {
-                vm.startPrank(agent);
-                registry.anchor(address(shop), keccak256("journal A, 10 entries"), 10);
-                // A root that has no relation to the first one (no consistency proof) is accepted
-                // as long as it claims more entries.
-                registry.anchor(address(shop), keccak256("a completely different journal"), 11);
-                registry.anchor(address(shop), keccak256("and another one"), 1_000_000);
-                vm.stopPrank();
+                registry.anchor(address(shop), root7, 7, proof7);
                 assertEq(registry.count(address(shop)), 3);
-                assertEq(registry.anchorAt(address(shop), 0).root, keccak256("journal A, 10 entries"), "history kept");
-                assertEq(registry.latest(address(shop)).root, keccak256("and another one"));
-                assertEq(registry.latest(address(shop)).size, 1_000_000);
             }
 
-            function testFuzz_F03_anyRootWithLargerSizeAccepted_openFinding(bytes32 root, uint64 size) public {
-                size = uint64(bound(size, 11, type(uint64).max));
+            function testFuzz_F02_noAnchorLeapsPastMaxGrowth(uint64 first, uint64 size) public {
+                uint64 maxGrowth = registry.MAX_GROWTH();
+                first = uint64(bound(first, 1, maxGrowth));
+                size = uint64(bound(size, uint256(first) + maxGrowth + 1, type(uint64).max));
                 vm.startPrank(agent);
-                registry.anchor(address(shop), keccak256("journal A"), 10);
-                registry.anchor(address(shop), root, size);
+                registry.anchor(address(shop), bytes32("first"), first, none);
+                vm.expectRevert(abi.encodeWithSelector(JournalAnchor.GrowthTooLarge.selector, first, size));
+                registry.anchor(address(shop), bytes32("leap"), size, none);
                 vm.stopPrank();
-                assertEq(registry.latest(address(shop)).root, root);
-                assertEq(registry.latest(address(shop)).size, size);
+            }
+
+            function test_F03_unrelatedRootWithLargerSizeRefused() public {
+                vm.startPrank(agent);
+                registry.anchor(address(shop), _root(10), 10, none);
+                // A root with no relation to the first one is refused, with or without a proof.
+                vm.expectRevert(JournalAnchor.NotConsistent.selector);
+                registry.anchor(address(shop), keccak256("a completely different journal"), 11, none);
+                bytes32[] memory proof = MerkleTree.consistency(MerkleTree.leaves(11), 10);
+                vm.expectRevert(JournalAnchor.NotConsistent.selector);
+                registry.anchor(address(shop), keccak256("a completely different journal"), 11, proof);
+                vm.stopPrank();
+                assertEq(registry.count(address(shop)), 1);
+            }
+
+            function testFuzz_F03_anyUnrelatedRootRefused(bytes32 root, uint64 size) public {
+                size = uint64(bound(size, 11, 300));
+                vm.assume(root != _root(size));
+                bytes32[] memory proof = MerkleTree.consistency(MerkleTree.leaves(size), 10);
+                vm.startPrank(agent);
+                registry.anchor(address(shop), _root(10), 10, none);
+                vm.expectRevert(JournalAnchor.NotConsistent.selector);
+                registry.anchor(address(shop), root, size, proof);
+                vm.stopPrank();
             }
         }
 
@@ -1085,7 +1092,7 @@ contract OlyConfigVault is IERC4626 {
                 bytes32 leaf = sha256(manifest);
                 bytes32 root = sha256(abi.encodePacked(bytes1(0x00), leaf));
                 vm.prank(agent);
-                registry.anchor(shop_, root, 1);
+                registry.anchor(shop_, root, 1, new bytes32[](0));
                 return abi.encode(
                     DecisionVerifier.Proof({
                         shop: shop_, anchor: 0, index: 0, path: new bytes32[](0), manifest: manifest
