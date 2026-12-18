@@ -1,5 +1,5 @@
 """When the shop's journal is anchored on Arc: after money moved, at least once a day, and at
-every check while more than MAX_GROWTH entries wait.
+every check while MAX_GROWTH or more entries wait.
 
 Decided from the journal itself, so a payment made in a chat turn, or before a restart, is
 anchored by the next check. A failed anchor is tried again at the next check; it never stops one.
