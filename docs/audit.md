@@ -57,7 +57,7 @@ It exits with 0 when everything matches and 1 when something does not.
 
 **By hand.** Each anchor is an `Anchored(shop, index, root, size, agent)` event of the
 `JournalAnchor` contract. Read them in the **Logs** tab of the
-[contract](https://explorer.testnet.arc.io/address/0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582).
+[contract](https://explorer.testnet.arc.io/address/0xCB74D820295AD75307064Ea201cCCc6097F7E4f6).
 If the explorer shows the raw `data`, the first 64 hex characters are the `root` and the next 64
 the `size`. Then compute the root of the first `size` entries of the file and compare.
 
@@ -166,7 +166,7 @@ to paste from a decision proof:
 embco arc-proof decision.json --rpc-url <Arc Testnet node>
 ```
 
-Open the [contract](https://explorer.testnet.arc.io/address/0x2e23aFE44fe10378F9957030bf3B0d31998dddde?tab=read_contract)
+Open the [contract](https://explorer.testnet.arc.io/address/0x07d3a022DD564c82f8F2D46C089D680Db009f212?tab=read_contract)
 in the explorer, **Contract** > **Read/Write contract**, paste the value in
 `verify` and press **Read**. No wallet is needed. Arc answers with `verified`, the shop and its
 owner, the invoice, the model's decision and reason, the amount, the supplier, the payment state

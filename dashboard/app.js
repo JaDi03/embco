@@ -650,7 +650,7 @@ async function downloadJournal() {
       how_to_check: "Open the audit page of the dashboard (/audit/) and choose this file, or run "
         + "`embco audit <file> --rpc-url <Arc Testnet node>`. Both recompute every hash and root from "
         + "`entries` and compare them with the roots written in the JournalAnchor contract on Arc "
-        + "(0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582), read from Arc, not from this file. Each item of "
+        + "(0xCB74D820295AD75307064Ea201cCCc6097F7E4f6), read from Arc, not from this file. Each item of "
         + "`decisions` proves one decision of the agent on its own: save it as its own file to share only "
         + "that decision, and check it the same two ways (`embco check-proof <file>`).",
       decisions: decisions.proofs,

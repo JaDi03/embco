@@ -53,10 +53,10 @@ for status and troubleshooting.
 
 | Contract | Address |
 |---|---|
-| `ShopPayablesFactory` | [`0x5D455dF984C85abe160E4585E0c1139ded5d2c3b`](https://explorer.testnet.arc.io/address/0x5D455dF984C85abe160E4585E0c1139ded5d2c3b) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x5D455dF984C85abe160E4585E0c1139ded5d2c3b)) |
-| `ShopEarnFactory` | [`0xEDF589982F10CCC3c8489726FaB39124b1F683Aa`](https://explorer.testnet.arc.io/address/0xEDF589982F10CCC3c8489726FaB39124b1F683Aa) |
-| `JournalAnchor` | [`0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582`](https://explorer.testnet.arc.io/address/0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582) |
-| `DecisionVerifier` | [`0x2e23aFE44fe10378F9957030bf3B0d31998dddde`](https://explorer.testnet.arc.io/address/0x2e23aFE44fe10378F9957030bf3B0d31998dddde?tab=read_contract) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x2e23aFE44fe10378F9957030bf3B0d31998dddde)) |
+| `ShopPayablesFactory` | [`0x408437370fb854A9A8efA8c52da4279f4e020f44`](https://explorer.testnet.arc.io/address/0x408437370fb854A9A8efA8c52da4279f4e020f44) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x408437370fb854A9A8efA8c52da4279f4e020f44)) |
+| `ShopEarnFactory` | [`0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F`](https://explorer.testnet.arc.io/address/0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F) |
+| `JournalAnchor` | [`0xCB74D820295AD75307064Ea201cCCc6097F7E4f6`](https://explorer.testnet.arc.io/address/0xCB74D820295AD75307064Ea201cCCc6097F7E4f6) |
+| `DecisionVerifier` | [`0x07d3a022DD564c82f8F2D46C089D680Db009f212`](https://explorer.testnet.arc.io/address/0x07d3a022DD564c82f8F2D46C089D680Db009f212?tab=read_contract) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x07d3a022DD564c82f8F2D46C089D680Db009f212)) |
 | Morpho USDC Vault (ERC-4626, not embco's) | [`0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc`](https://explorer.testnet.arc.io/address/0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc) |
 | EarnKit USDC Vault (ERC-4626, not embco's; deposits closed) | [`0xaabbef1d3971c710276ed41ec791bbe14cdb8e88`](https://explorer.testnet.arc.io/address/0xaabbef1d3971c710276ed41ec791bbe14cdb8e88) |
 | USDC (ERC-20 interface) | `0x3600000000000000000000000000000000000000` |

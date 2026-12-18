@@ -12,7 +12,7 @@ export const ARC_TESTNET = {
 // USDC's ERC-20 interface on Arc (6 decimals, same balance as the native one).
 export const USDC_ADDRESS = "0x3600000000000000000000000000000000000000";
 
-export const FACTORY_ADDRESS = "0x5D455dF984C85abe160E4585E0c1139ded5d2c3b";
+export const FACTORY_ADDRESS = "0x408437370fb854A9A8efA8c52da4279f4e020f44";
 
 export const FACTORY_DEPLOY_BLOCK = 66943142;
 
@@ -51,14 +51,14 @@ export const GATEWAY_WALLET_TESTNET = "0x0077777d7EBA4688BDeF3E311b846F25870A19B
 
 // JournalAnchor on Arc Testnet (contracts/script/DeployJournalAnchor.s.sol): the Merkle root of
 // each shop's journal, written by its agent.
-export const JOURNAL_ANCHOR_ADDRESS = "0x4385a2F8acda166F3FE3B3825F6950BA7dAc2582";
+export const JOURNAL_ANCHOR_ADDRESS = "0xCB74D820295AD75307064Ea201cCCc6097F7E4f6";
 
 // DecisionVerifier on Arc Testnet (contracts/script/DeployDecisionVerifier.s.sol): checks one
 // decision's MANIFEST against JournalAnchor and returns the decision. No owner, view only.
-export const DECISION_VERIFIER_ADDRESS = "0x2e23aFE44fe10378F9957030bf3B0d31998dddde";
+export const DECISION_VERIFIER_ADDRESS = "0x07d3a022DD564c82f8F2D46C089D680Db009f212";
 
 // ShopEarnFactory on Arc Testnet (contracts/script/DeployEarn.s.sol) and verified ERC-4626 vaults.
-export const EARN_FACTORY_ADDRESS = "0xEDF589982F10CCC3c8489726FaB39124b1F683Aa";
+export const EARN_FACTORY_ADDRESS = "0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F";
 export const EARN_VAULTS = [
   { key: "morpho", name: "Morpho USDC Vault", address: "0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc", apy: "3.5% APY" },
   { key: "earnkit", name: "EarnKit USDC Vault", address: "0xaabbef1d3971c710276ed41ec791bbe14cdb8e88", apy: "Deposits closed" },
