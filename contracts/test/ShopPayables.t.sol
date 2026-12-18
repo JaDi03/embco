@@ -283,6 +283,57 @@ contract ShopPayablesTest is Test {
         shop.pause();
     }
 
+    function test_no_stranger_pauses_whatever_its_address() public {
+        address[4] memory strangers = [
+            address(uint160(owner) + 1),
+            address(uint160(owner) - 1),
+            address(uint160(agent) + 1),
+            address(uint160(agent) - 1)
+        ];
+        for (uint256 k = 0; k < strangers.length; k++) {
+            vm.prank(strangers[k]);
+            vm.expectRevert(ShopPayables.NotAuthorized.selector);
+            shop.pause();
+        }
+        assertFalse(shop.paused());
+    }
+
+    function test_the_zero_address_is_never_a_supplier() public {
+        vm.startPrank(owner);
+        vm.expectRevert(ShopPayables.InvalidAddress.selector);
+        shop.setPayee(address(0), false);
+        // even with no agent named, the zero address cannot be approved
+        shop.setAgent(address(0));
+        vm.expectRevert(ShopPayables.InvalidAddress.selector);
+        shop.setPayee(address(0), true);
+        vm.stopPrank();
+    }
+
+    function test_the_owner_cannot_be_the_agent_even_as_an_approved_supplier() public {
+        vm.startPrank(owner);
+        shop.setPayee(owner, true);
+        vm.expectRevert(ShopPayables.InvalidAddress.selector);
+        shop.setAgent(owner);
+        vm.stopPrank();
+        assertEq(shop.agent(), agent);
+    }
+
+    function test_lowering_the_weekly_cap_below_what_was_paid_leaves_nothing() public {
+        agentPays(300 * USDC, "INV-CAP");
+        vm.prank(owner);
+        shop.setLimits(100 * USDC, 200 * USDC);
+        assertEq(shop.remainingThisWeek(), 0);
+    }
+
+    function test_the_factory_counts_every_shop() public {
+        ShopPayablesFactory fresh = new ShopPayablesFactory(IERC20(address(usdc)));
+        assertEq(fresh.shopCount(), 0);
+        fresh.create(agent, 1, 1);
+        vm.prank(stranger);
+        fresh.create(agent, 1, 1);
+        assertEq(fresh.shopCount(), 2);
+    }
+
     function test_the_owner_still_pays_while_the_agent_is_paused() public {
         vm.prank(owner);
         shop.pause();

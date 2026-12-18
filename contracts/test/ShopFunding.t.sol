@@ -196,6 +196,43 @@ contract ShopFundingTest is Test {
         funding.transferOwnership(stranger);
     }
 
+    function test_ownership_cannot_be_renounced() public {
+        vm.prank(owner);
+        vm.expectRevert(ShopFunding.OwnershipFixed.selector);
+        funding.renounceOwnership();
+        assertEq(funding.owner(), owner);
+    }
+
+    function test_only_the_owner_and_the_agent_pause_whatever_the_callers_address() public {
+        address[4] memory strangers = [
+            address(uint160(owner) + 1),
+            address(uint160(owner) - 1),
+            address(uint160(agent) + 1),
+            address(uint160(agent) - 1)
+        ];
+        for (uint256 k = 0; k < strangers.length; k++) {
+            vm.prank(strangers[k]);
+            vm.expectRevert(ShopFunding.NotAuthorized.selector);
+            funding.pause();
+        }
+        vm.prank(owner);
+        funding.pause();
+        assertTrue(funding.paused());
+    }
+
+    function test_lowering_the_weekly_cap_below_what_was_moved_leaves_nothing() public {
+        agentFunds(200 * USDC);
+        vm.prank(owner);
+        funding.setLimits(50 * USDC, 100 * USDC);
+        assertEq(funding.remainingThisWeek(), 0);
+    }
+
+    function test_a_per_move_limit_equal_to_the_weekly_cap_is_accepted() public {
+        vm.prank(owner);
+        funding.setLimits(300 * USDC, 300 * USDC);
+        assertEq(funding.maxPerMove(), funding.weeklyCap());
+    }
+
     function test_zero_and_bad_limits_are_refused() public {
         vm.prank(agent);
         vm.expectRevert(ShopFunding.InvalidAmount.selector);

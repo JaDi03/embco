@@ -121,6 +121,20 @@ contract MockERC4626 is IERC4626 {
     }
 }
 
+    /// @dev A vault that pays the USDC asked for but reports burning no shares.
+    contract ZeroShareVault {
+        address public immutable asset;
+
+        constructor(address asset_) {
+            asset = asset_;
+        }
+
+        function withdraw(uint256 assets, address receiver, address) external returns (uint256) {
+            MockUSDC(asset).mint(receiver, assets);
+            return 0;
+        }
+    }
+
     contract ShopEarnTest is Test {
         uint256 constant USDC = 1e6;
         uint256 constant MAX_PER_PARK = 300 * USDC;
@@ -464,6 +478,103 @@ contract MockERC4626 is IERC4626 {
             vm.expectRevert(ShopEarn.OwnershipFixed.selector);
             earn.renounceOwnership();
             vm.stopPrank();
+        }
+
+        function test_a_zero_vault_or_amount_is_refused_with_its_own_error() public {
+            vm.startPrank(owner);
+            vm.expectRevert(ShopEarn.InvalidAddress.selector);
+            earn.park(address(0), 10 * USDC, 0);
+            vm.expectRevert(ShopEarn.InvalidAmount.selector);
+            earn.park(address(vault6), 0, 0);
+            vm.expectRevert(ShopEarn.InvalidAddress.selector);
+            earn.unpark(address(0), 10 * USDC, type(uint256).max);
+            vm.expectRevert(ShopEarn.InvalidAmount.selector);
+            earn.unpark(address(vault6), 0, type(uint256).max);
+            vm.expectRevert(ShopEarn.InvalidAddress.selector);
+            earn.unparkAll(address(0), 0);
+            vm.expectRevert(ShopEarn.InvalidAddress.selector);
+            earn.setVault(address(0), false);
+            vm.stopPrank();
+        }
+
+        function test_a_vault_that_gives_or_burns_no_shares_is_refused() public {
+            // one unit deposited, then a large donation: 100 USDC buys no share
+            address whale = makeAddr("whale");
+            usdc.mint(whale, 1);
+            vm.startPrank(whale);
+            usdc.approve(address(vault6), 1);
+            vault6.deposit(1, whale);
+            vm.stopPrank();
+            usdc.mint(address(vault6), 1e15);
+            vm.prank(agent);
+            vm.expectRevert(ShopEarn.ZeroShares.selector);
+            earn.park(address(vault6), 100 * USDC, 0);
+
+            ZeroShareVault free = new ZeroShareVault(address(usdc));
+            vm.prank(owner);
+            vm.expectRevert(ShopEarn.ZeroShares.selector);
+            earn.unpark(address(free), 10 * USDC, type(uint256).max);
+
+            // the owner holds no shares of vault18
+            vm.prank(owner);
+            vm.expectRevert(ShopEarn.ZeroShares.selector);
+            earn.unparkAll(address(vault18), 0);
+        }
+
+        function test_exact_bounds_and_limits_are_accepted() public {
+            vm.prank(agent);
+            assertEq(earn.park(address(vault6), 100 * USDC, 100 * USDC), 100 * USDC);
+            vm.prank(agent);
+            assertEq(earn.unpark(address(vault6), 50 * USDC, 50 * USDC), 50 * USDC);
+            vm.prank(owner);
+            earn.setLimits(500 * USDC, 500 * USDC);
+            assertEq(earn.maxPerPark(), earn.weeklyCap());
+        }
+
+        /// @dev The owner keeps less USDC than comes back, so what arrived is counted, not a remainder.
+        function test_unparking_more_than_the_owner_kept_counts_all_of_it() public {
+            vm.startPrank(owner);
+            usdc.approve(address(earn), 10_000 * USDC);
+            earn.park(address(vault6), 9_990 * USDC, 0);
+            assertEq(earn.unpark(address(vault6), 100 * USDC, type(uint256).max), 100 * USDC);
+            assertEq(usdc.balanceOf(owner), 110 * USDC);
+            assertEq(earn.unparkAll(address(vault6), 0), 9_890 * USDC);
+            vm.stopPrank();
+            assertEq(usdc.balanceOf(owner), 10_000 * USDC);
+        }
+
+        function test_only_the_owner_and_the_agent_pause_whatever_the_callers_address() public {
+            address[4] memory strangers = [
+                address(uint160(owner) + 1),
+                address(uint160(owner) - 1),
+                address(uint160(agent) + 1),
+                address(uint160(agent) - 1)
+            ];
+            for (uint256 k = 0; k < strangers.length; k++) {
+                vm.prank(strangers[k]);
+                vm.expectRevert(ShopEarn.NotAuthorized.selector);
+                earn.pause();
+            }
+            vm.prank(owner);
+            earn.pause();
+            assertTrue(earn.paused());
+        }
+
+        function test_lowering_the_weekly_cap_below_what_was_parked_leaves_nothing() public {
+            agentParks(address(vault6), 300 * USDC);
+            vm.prank(owner);
+            earn.setLimits(100 * USDC, 200 * USDC);
+            assertEq(earn.remainingThisWeek(), 0);
+        }
+
+        function test_a_vault_of_any_other_asset_is_refused() public {
+            address[2] memory assets = [address(1), address(type(uint160).max)];
+            for (uint256 k = 0; k < 2; k++) {
+                MockERC4626 wrong = new MockERC4626(assets[k], 6);
+                vm.prank(owner);
+                vm.expectRevert(abi.encodeWithSelector(ShopEarn.InvalidVaultAsset.selector, address(wrong), assets[k]));
+                earn.setVault(address(wrong), true);
+            }
         }
 
         function testFuzz_the_agent_never_parks_more_than_weekly_cap(uint256 a, uint256 b) public {
