@@ -205,6 +205,49 @@ contract JournalAnchorTest is Test {
         assertEq(registry.latest(address(shop)).size, 10 + max);
     }
 
+    /// @dev Strangers on both sides of the agent's address are refused alike.
+    function test_noStrangerAnchorsWhateverItsAddress() public {
+        address[2] memory strangers = [address(uint160(agent) + 1), address(uint160(agent) - 1)];
+        for (uint256 k = 0; k < 2; k++) {
+            vm.expectRevert(abi.encodeWithSelector(JournalAnchor.NotShopAgent.selector, address(shop), strangers[k]));
+            vm.prank(strangers[k]);
+            registry.anchor(address(shop), bytes32("forged"), 10, none);
+        }
+    }
+
+    function test_aNewAgentBelowTheOldOneStartsItsOwnChain() public {
+        _grow(agent, 10);
+        address next = address(uint160(agent) - 1);
+        shop.setAgent(next);
+        bytes32 root3 = _root(3);
+        vm.prank(next);
+        registry.anchor(address(shop), root3, 3, none);
+        assertEq(registry.latest(address(shop)).size, 3);
+    }
+
+    /// @dev The chain is decided by the anchor right before, not by an older one.
+    function test_theAnchorRightBeforeDecidesTheChain() public {
+        _grow(agent, 4);
+        _grow(agent, 8);
+        address next = makeAddr("next");
+        shop.setAgent(next);
+        bytes32 root3 = _root(3);
+        vm.prank(next);
+        registry.anchor(address(shop), root3, 3, none);
+        bytes32 root6 = _root(6);
+        vm.expectRevert(JournalAnchor.NotConsistent.selector);
+        vm.prank(next);
+        registry.anchor(address(shop), root6, 6, none);
+    }
+
+    /// @dev 16 and 16 + MAX_GROWTH share no bits, so only the difference counts.
+    function test_maxGrowthIsMeasuredAsTheDifference() public {
+        uint64 max = registry.MAX_GROWTH();
+        _grow(agent, 16);
+        _grow(agent, 16 + max);
+        assertEq(registry.latest(address(shop)).size, 16 + max);
+    }
+
     function test_emptyShopHasNoAnchor() public view {
         JournalAnchor.Anchor memory empty = registry.latest(address(shop));
         assertEq(empty.size, 0);

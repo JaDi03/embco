@@ -32,6 +32,35 @@ library MerkleTree {
         return root(hashes, 0, hashes.length);
     }
 
+    /// @dev PATH(m, D[n]) of RFC 9162 section 2.1.3.1: the inclusion proof of leaf `m`.
+    function inclusion(bytes32[] memory hashes, uint256 m) internal pure returns (bytes32[] memory) {
+        bytes32[] memory buf = new bytes32[](64);
+        uint256 len = _path(hashes, 0, hashes.length, m, buf, 0);
+        bytes32[] memory out = new bytes32[](len);
+        for (uint256 i = 0; i < len; i++) {
+            out[i] = buf[i];
+        }
+        return out;
+    }
+
+    function _path(bytes32[] memory h, uint256 from, uint256 to, uint256 m, bytes32[] memory buf, uint256 len)
+        private
+        pure
+        returns (uint256)
+    {
+        uint256 n = to - from;
+        if (n == 1) return len;
+        uint256 split = _split(n);
+        if (m < split) {
+            len = _path(h, from, from + split, m, buf, len);
+            buf[len] = root(h, from + split, to);
+        } else {
+            len = _path(h, from + split, to, m - split, buf, len);
+            buf[len] = root(h, from, from + split);
+        }
+        return len + 1;
+    }
+
     /// @dev PROOF(m, D[n]) of RFC 9162 section 2.1.4.1.
     function consistency(bytes32[] memory hashes, uint256 m) internal pure returns (bytes32[] memory) {
         bytes32[] memory buf = new bytes32[](64);
