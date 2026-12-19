@@ -205,6 +205,9 @@ arc-forge test                                                                 #
 ARC_TESTNET_RPC_URL=https://rpc.testnet.arc.io arc-forge test --network arc    # plus the Arc fork test
 ```
 
+What the contract tests cover, and their mutation testing results:
+[How the contracts are tested](https://docs.embco.xyz/contracts/#how-the-contracts-are-tested).
+
 The dashboard has no build step:
 
 ```bash
