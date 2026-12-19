@@ -54,8 +54,8 @@ for status and troubleshooting.
 | Contract | Address |
 |---|---|
 | `ShopPayablesFactory` | [`0x408437370fb854A9A8efA8c52da4279f4e020f44`](https://explorer.testnet.arc.io/address/0x408437370fb854A9A8efA8c52da4279f4e020f44) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x408437370fb854A9A8efA8c52da4279f4e020f44)) |
-| `ShopEarnFactory` | [`0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F`](https://explorer.testnet.arc.io/address/0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F) |
-| `JournalAnchor` | [`0xCB74D820295AD75307064Ea201cCCc6097F7E4f6`](https://explorer.testnet.arc.io/address/0xCB74D820295AD75307064Ea201cCCc6097F7E4f6) |
+| `ShopEarnFactory` | [`0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F`](https://explorer.testnet.arc.io/address/0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x8E3cFae72284541F7Bf04fDfC84E16E375DdCf0F)) |
+| `JournalAnchor` | [`0xCB74D820295AD75307064Ea201cCCc6097F7E4f6`](https://explorer.testnet.arc.io/address/0xCB74D820295AD75307064Ea201cCCc6097F7E4f6) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0xCB74D820295AD75307064Ea201cCCc6097F7E4f6)) |
 | `DecisionVerifier` | [`0x07d3a022DD564c82f8F2D46C089D680Db009f212`](https://explorer.testnet.arc.io/address/0x07d3a022DD564c82f8F2D46C089D680Db009f212?tab=read_contract) (source verified on [Sourcify](https://repo.sourcify.dev/5042002/0x07d3a022DD564c82f8F2D46C089D680Db009f212)) |
 | Morpho USDC Vault (ERC-4626, not embco's) | [`0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc`](https://explorer.testnet.arc.io/address/0x8f2d33b5d4b9b5f02df635ae308f7b4c9da8d2dc) |
 | EarnKit USDC Vault (ERC-4626, not embco's; deposits closed) | [`0xaabbef1d3971c710276ed41ec791bbe14cdb8e88`](https://explorer.testnet.arc.io/address/0xaabbef1d3971c710276ed41ec791bbe14cdb8e88) |
@@ -64,8 +64,10 @@ for status and troubleshooting.
 
 ## Deployed on Arc Mainnet
 
-The same contracts, built from the same sources, all verified on Sourcify with an exact creation
-and runtime match on chain 5042.
+An earlier version of these contracts, deployed on 2026-11-03 from the sources at commit
+[`92a7689`](https://github.com/JaDi03/embco/tree/92a7689/contracts/src). The contracts changed
+after that, and the current version runs only on Arc Testnet. All four are verified on Sourcify
+with an exact creation and runtime match on chain 5042.
 
 | Contract | Address |
 |---|---|
@@ -198,3 +200,52 @@ Gateway's `depositFor(usdc, owner, amount)` in the same transaction, so the depo
 to the owner. From there the agent, which the owner authorizes as a delegate in Gateway, brings it
 to the owner's wallet on Arc. Unit and fuzz tests, plus a fork test against Base Sepolia's real
 GatewayWallet and USDC.
+
+## How the contracts are tested
+
+`contracts/test/` has unit tests, fuzz tests (1,000 runs each) and an invariant suite for
+`ShopPayables` (256 runs of 200 random calls by the owner, the agent and a stranger). They check
+what each caller may do, the per-payment and weekly limits, that each invoice is paid once, and
+contracts that call back in the middle of a move: a token, a vault or a Gateway that tries to
+re-enter is refused. They also check vaults that take or pay less than asked, the RFC 9162 proofs
+on trees of many sizes, and manifests that are cut short, malformed or altered. Fork tests run the
+contracts against Arc Testnet's real USDC and Morpho vault, and Base Sepolia's real Gateway.
+
+Mutation testing checks the tests themselves. It changes the contract code one small edit at a
+time (a `>=` turned into `>`, a condition negated, a `-` turned into `+`) and runs the whole suite
+against each changed copy. A mutant is killed when at least one test fails. These are the results
+for the code on `main` on 2026-12-18:
+
+| Contract | Mutants | Killed | Survived | Did not compile | Score |
+|---|---|---|---|---|---|
+| `ShopPayables` | 182 | 161 | 10 | 11 | 94% |
+| `ShopPayablesFactory` | 7 | 5 | 1 | 1 | 83% |
+| `ShopEarn` | 238 | 220 | 15 | 3 | 94% |
+| `ShopEarnFactory` | 6 | 4 | 1 | 1 | 80% |
+| `ShopFunding` | 136 | 124 | 7 | 5 | 95% |
+| `ShopFundingFactory` | 14 | 9 | 2 | 3 | 82% |
+| `JournalAnchor` | 300 | 273 | 17 | 10 | 94% |
+| `DecisionVerifier` | 701 | 611 | 67 | 23 | 90% |
+| **All** | **1,584** | **1,407** | **120** | **57** | **92%** |
+
+The score is killed / (killed + survived); mutants that do not compile are left out. Each of the
+120 survivors was read by hand, and none changes what the contract does. Most are one of these:
+
+- A comparison that cannot differ on an unsigned number: `amount == 0` turned into `amount <= 0`.
+- A loop counter written another way: `k++` into `++k`, or `k < n` into `k != n` when `k` grows by
+  one.
+- Arithmetic on bits that never overlap: `48 + digit` into `48 | digit`, for a digit from 0 to 9.
+- `a || b` into `a != b` when `a` and `b` are never true together.
+- A length check moved by one byte, where the next check refuses the same text anyway.
+- `spent >= weeklyCap` into `spent > weeklyCap` before `weeklyCap - spent`: both give 0 at the cap.
+
+To run it from the repository (it needs Foundry's own `forge` 1.9.0, installed with `foundryup`;
+`arc-forge` has no `--mutate`):
+
+```bash
+cd contracts
+forge test --mutate src/*.sol --no-match-path '*Fork*' --mutation-jobs 4 --mutation-timeout 900
+```
+
+Mutation testing shows that the tests notice small changes to the code. It does not prove that the
+contracts are free of bugs, and it does not replace an external audit.
